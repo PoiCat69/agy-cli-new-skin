@@ -1,0 +1,941 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import {
+  buildAgyPrintStreamArgs,
+  parseAgyNdjsonLine,
+  reconcileModelAndEffort,
+  splitModelIdAndEffort,
+  stripModelEffortLabel,
+} from "../src/core/agy-bridge.ts";
+import { monoSanitize } from "../src/core/frontend-modes.ts";
+import {
+  AgyAcpClient,
+  buildUnifiedDiffText,
+  parseAcpPermissionRequest,
+  parseAcpSessionUpdate,
+  type AcpEvent,
+} from "../src/core/acp-client.ts";
+import {
+  normalizeBaseModels,
+  parseAgyConversationsOutput,
+  parseAgyMcpOutput,
+  parseAgyModelsOutput,
+  parseAgyUsageJson,
+  renderBrailleSparkline,
+  scanWorkspaceFiles,
+} from "../src/core/agy-control.ts";
+import {
+  applyAutocompleteItem,
+  computeAutocomplete,
+} from "../src/core/autocomplete.ts";
+import {
+  DEFAULT_CONFIG,
+  loadConfig,
+  saveConfig,
+} from "../src/core/config.ts";
+import {
+  buildSplitDiffRows,
+  clipCell,
+  parseUnifiedDiff,
+} from "../src/core/diff-parser.ts";
+import {
+  formatGridTable,
+  parseMarkdown,
+  tokenizeCodeLine,
+} from "../src/core/markdown-parser.ts";
+import {
+  extractSgrMouseEvents,
+  hitTestModalPicker,
+  hitTestSidebar,
+  isMouseEscapeChunk,
+  parseSgrMouseInput,
+  sameSidebarHoverTarget,
+} from "../src/core/mouse.ts";
+import {
+  buildOscNotificationSequence,
+  dispatchAttentionNotification,
+} from "../src/core/notifications.ts";
+import { LOGO_AGY_PIXEL_MARK, buildPixelLogoRows } from "../src/core/primitives.ts";
+import { createSlotRegistry, UI_PLUGIN_SLOTS } from "../src/core/slots.ts";
+import {
+  listAvailableThemes,
+  loadCustomThemes,
+  resolveNamedTheme,
+} from "../src/core/themes.ts";
+import { BUILT_IN_THEMES } from "../src/core/tokens.ts";
+
+function assertValidHexOrTransparent(val: unknown, label: string): void {
+  assert.equal(typeof val, "string", `${label} should be string`);
+  const s = val as string;
+  assert.equal(s.startsWith("$"), false, `Unresolved token at ${label}: ${s}`);
+  assert.equal(
+    s === "transparent" || /^#[0-9a-fA-F]{6}$/.test(s),
+    true,
+    `Invalid color at ${label}: ${s}`,
+  );
+}
+
+test("themes: all 35 built-in themes + agy-opencode resolve cleanly across dark/light x root/dialog/dialog.footer", () => {
+  const allNames = ["agy-opencode", ...BUILT_IN_THEMES];
+  assert.equal(new Set(BUILT_IN_THEMES).size, 35);
+
+  for (const name of allNames) {
+    for (const mode of ["dark", "light"] as const) {
+      for (const surface of ["root", "dialog", "dialog.footer"] as const) {
+        const resolved = resolveNamedTheme(name, mode, surface);
+        assertValidHexOrTransparent(resolved.background.base, `${name}.${mode}.${surface}.bg.base`);
+        assertValidHexOrTransparent(resolved.background.raised.base, `${name}.${mode}.${surface}.bg.raised.base`);
+        assertValidHexOrTransparent(resolved.text.base, `${name}.${mode}.${surface}.text.base`);
+        assertValidHexOrTransparent(resolved.text.muted, `${name}.${mode}.${surface}.text.muted`);
+        assertValidHexOrTransparent(resolved.hue.blue["400"], `${name}.${mode}.${surface}.hue.blue.400`);
+        assertValidHexOrTransparent(resolved.diff.text.added, `${name}.${mode}.${surface}.diff.text.added`);
+        assertValidHexOrTransparent(resolved.syntax.keyword, `${name}.${mode}.${surface}.syntax.keyword`);
+      }
+    }
+  }
+
+  // Verify distinct palettes (tokyonight & dracula differ from agy-opencode)
+  const opencodeBg = resolveNamedTheme("agy-opencode", "dark").background.base;
+  const draculaBg = resolveNamedTheme("dracula", "dark").background.base;
+  const tokyoBg = resolveNamedTheme("tokyonight", "dark").background.base;
+  assert.notEqual(draculaBg, opencodeBg);
+  assert.notEqual(tokyoBg, opencodeBg);
+
+  // Unknown theme falls back safely
+  assert.equal(resolveNamedTheme("nonexistent-theme-xyz", "dark").background.base, opencodeBg);
+});
+
+test("themes: custom JSON theme loader supports v1, v2, and ignores corrupt files", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-themes-"));
+  try {
+    fs.writeFileSync(
+      path.join(tmpDir, "my-v1.json"),
+      JSON.stringify({
+        defs: { bg: "#101820", fg: "#f2aa4c" },
+        theme: { background: "bg", text: "fg", primary: "#00ffcc" },
+      }),
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, "my-v2.json"),
+      JSON.stringify({
+        dark: { hue: { gray: { "900": "#112233" } } },
+      }),
+    );
+    fs.writeFileSync(path.join(tmpDir, "broken.json"), "{ invalid json");
+
+    const loaded = loadCustomThemes(tmpDir);
+    assert.deepEqual(Object.keys(loaded).sort(), ["my-v1", "my-v2"]);
+    assert.equal(resolveNamedTheme("my-v1", "dark", "root", loaded).background.base, "#101820");
+    assert.equal(resolveNamedTheme("my-v1", "dark", "root", loaded).text.base, "#f2aa4c");
+    assert.equal(resolveNamedTheme("my-v2", "dark", "root", loaded).background.base, "#112233");
+    assert.equal(listAvailableThemes(loaded).includes("my-v1"), true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("config: persistent load/save defaults, clamping, and corrupt JSON recovery", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-cfg-"));
+  try {
+    const initial = loadConfig(tmpDir);
+    assert.deepEqual(initial, DEFAULT_CONFIG);
+    assert.equal(initial.sound, false); // opt-in by default
+
+    const updated = saveConfig(
+      { theme: "tokyonight", themeMode: "light", mode: "plan", sound: true, soundVolume: 1.5 },
+      tmpDir,
+    );
+    assert.equal(updated.theme, "tokyonight");
+    assert.equal(updated.themeMode, "light");
+    assert.equal(updated.mode, "plan");
+    assert.equal(updated.sound, true);
+    assert.equal(updated.soundVolume, 1);
+
+    const reloaded = loadConfig(tmpDir);
+    assert.equal(reloaded.theme, "tokyonight");
+    assert.equal(reloaded.mode, "plan");
+
+    // Corrupt config file recovers cleanly to defaults
+    fs.writeFileSync(path.join(tmpDir, "config.json"), "not json!!!");
+    assert.deepEqual(loadConfig(tmpDir), DEFAULT_CONFIG);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("agy-control: real format parsers for models, usage --json, conversations, mcp & sparkline", () => {
+  const models = parseAgyModelsOutput(
+    "Fetching available models...\ngemini-4-neon-high\tGemini Neon (High)\nclaude-opus-5-5-high\tClaude Opus 5.5 (High)\n",
+  );
+  assert.equal(models.length, 2);
+  assert.deepEqual(models[0], { id: "gemini-4-neon-high", label: "Gemini Neon (High)" });
+
+  const usageJson = JSON.stringify({
+    command: {
+      name: "usage",
+      data: {
+        groups: [
+          {
+            name: "Gemini Models",
+            buckets: [
+              { id: "gemini-weekly", name: "Weekly", window: "weekly", remaining_fraction: 0.23 },
+              { id: "gemini-5h", name: "5h", window: "5h", remaining_fraction: 0.47 },
+            ],
+          },
+        ],
+      },
+    },
+  });
+  const usage = parseAgyUsageJson(usageJson);
+  assert.equal(usage.length, 1);
+  assert.equal(usage[0].buckets[0].remainingFraction, 0.23);
+  assert.deepEqual(parseAgyUsageJson("{bad"), []);
+
+  const convs = parseAgyConversationsOutput(
+    "Saved conversations: 2 (total 3.5 MB)\n\nID                                    SIZE      MODIFIED          STATUS  TITLE\nd99d85fb-b895-48c7-a5d8-ba7791495cd7  1.8 MB    2026-10-15 18:20  idle    Moving Files To Downloads\n",
+  );
+  assert.equal(convs.length, 1);
+  assert.equal(convs[0].id, "d99d85fb-b895-48c7-a5d8-ba7791495cd7");
+  assert.equal(convs[0].title, "Moving Files To Downloads");
+
+  const mcps = parseAgyMcpOutput(
+    "NAME           TYPE   STATUS   COMMAND/URL\nopenpencil     stdio  enabled  cmd.exe /d /c openpencil-mcp\n",
+  );
+  assert.equal(mcps.length, 1);
+  assert.equal(mcps[0].name, "openpencil");
+  assert.equal(mcps[0].status, "enabled");
+
+  const spark = renderBrailleSparkline([0, 0.25, 0.5, 0.75, 1], 23, false);
+  assert.equal([...spark].length, 23);
+  const sparkMono = renderBrailleSparkline([0, 0.5, 1], 10, true);
+  assert.equal(sparkMono.length, 10);
+  assert.equal(/[^\x20-\x7e]/.test(sparkMono), false);
+
+  const files = scanWorkspaceFiles(process.cwd(), 50);
+  assert.equal(files.includes("package.json"), true);
+});
+
+test("acp-client: session/update parser, permission parser & live bidirectional mock JSON-RPC round-trip", async () => {
+  assert.deepEqual(
+    parseAcpSessionUpdate({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Hello" } }),
+    [{ type: "text_delta", text: "Hello" }],
+  );
+  assert.deepEqual(
+    parseAcpSessionUpdate({ sessionUpdate: "usage_update", used: 1200, size: 1048576 }),
+    [{ type: "usage_update", used: 1200, size: 1048576 }],
+  );
+  const diffEvents = parseAcpSessionUpdate({
+    sessionUpdate: "tool_call_update",
+    toolCallId: "tc-1",
+    status: "completed",
+    content: [{ type: "diff", path: "src/a.ts", oldText: "const a = 1;", newText: "const a = 2;" }],
+  });
+  assert.equal(diffEvents.some((e) => e.type === "tool_diff"), true);
+  assert.equal(buildUnifiedDiffText("a.ts", "old", "new").includes("+new"), true);
+
+  const perm = parseAcpPermissionRequest(99, {
+    toolCall: { title: "Edit file", locations: [{ path: "src/App.tsx" }] },
+    options: [
+      { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+      { optionId: "reject_once", name: "Reject", kind: "reject_once" },
+    ],
+  });
+  assert.equal(perm.requestId, 99);
+  assert.equal(perm.options.length, 2);
+
+  // Real stdio JSON-RPC 2.0 round-trip with a lightweight Node mock ACP server
+  const mockServerScript = `
+    process.stdin.setEncoding("utf8");
+    let buf = "";
+    const send = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+    process.stdin.on("data", (c) => {
+      buf += c;
+      const lines = buf.split(/\\r?\\n/);
+      buf = lines.pop() || "";
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        const msg = JSON.parse(line);
+        if (msg.method === "initialize") {
+          send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentInfo: { name: "MockACP", version: "1.6.4" } } });
+        } else if (msg.method === "session/new") {
+          send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "sess-1", models: { availableModels: [{ modelId: "m1", name: "Model 1" }] } } });
+        } else if (msg.method === "session/prompt") {
+          send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "sess-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Hi from ACP" } } } });
+          send({ jsonrpc: "2.0", id: 777, method: "session/request_permission", params: { toolCall: { title: "Run test" }, options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" }] } });
+          global.__promptId = msg.id;
+        } else if (msg.id === 777) {
+          send({ jsonrpc: "2.0", id: global.__promptId, result: { stopReason: "end_turn", approved: msg.result.outcome.optionId } });
+        }
+      }
+    });
+  `;
+
+  const client = new AgyAcpClient({
+    command: process.execPath,
+    args: ["-e", mockServerScript],
+    rpcTimeoutMs: 5000,
+  });
+  const seen: AcpEvent[] = [];
+  client.onEvent((ev) => {
+    seen.push(ev);
+    if (ev.type === "permission_request") {
+      client.respondPermission(ev.request.requestId, ev.request.options[0].optionId);
+    }
+  });
+
+  try {
+    const init = await client.initialize();
+    assert.equal(init.agentName, "MockACP");
+    const sess = await client.newSession();
+    assert.equal(sess.sessionId, "sess-1");
+    const stop = await client.prompt("hello");
+    assert.equal(stop, "end_turn");
+    assert.equal(seen.some((e) => e.type === "text_delta" && e.text === "Hi from ACP"), true);
+    assert.equal(seen.some((e) => e.type === "permission_request"), true);
+  } finally {
+    client.close();
+  }
+});
+
+test("diff-parser: unified & split rows + exact cell clipping", () => {
+  const sample = [
+    "--- a/src/demo.ts",
+    "+++ b/src/demo.ts",
+    "@@ -1,3 +1,3 @@",
+    " const x = 1;",
+    "-const y = 2;",
+    "+const y = 42;",
+    " export { x, y };",
+  ].join("\n");
+  const parsed = parseUnifiedDiff(sample);
+  assert.equal(parsed.path, "src/demo.ts");
+  assert.equal(parsed.additions, 1);
+  assert.equal(parsed.deletions, 1);
+
+  const split = buildSplitDiffRows(parsed);
+  assert.equal(split[0].hunkHeader?.startsWith("@@"), true);
+  assert.equal(split[2].left?.kind, "remove");
+  assert.equal(split[2].right?.kind, "add");
+
+  assert.equal([...clipCell("abcdefghij", 5)].length, 5);
+  assert.equal(clipCell("abc", 0), "");
+});
+
+test("markdown-parser: headings, syntax code blocks, grid tables & blockquotes", () => {
+  const md = [
+    "# Title",
+    "",
+    "> Quote line",
+    "",
+    "| Col A | Col B |",
+    "| --- | --- |",
+    "| val1 | val2 |",
+    "",
+    "```ts",
+    'const count = 42; // comment',
+    "```",
+  ].join("\n");
+
+  const blocks = parseMarkdown(md);
+  assert.equal(blocks.some((b) => b.type === "heading" && b.text === "Title"), true);
+  assert.equal(blocks.some((b) => b.type === "blockquote"), true);
+  assert.equal(blocks.some((b) => b.type === "table" && b.rows.length === 1), true);
+  assert.equal(blocks.some((b) => b.type === "code" && b.lang === "ts"), true);
+
+  const tokens = tokenizeCodeLine('const count = 42; // comment', "ts");
+  assert.equal(tokens.some((t) => t.kind === "keyword" && t.text === "const"), true);
+  assert.equal(tokens.some((t) => t.kind === "number" && t.text === "42"), true);
+  assert.equal(tokens.some((t) => t.kind === "comment"), true);
+
+  const tableLines = formatGridTable(["Name", "Status"], [["agy-tui", "ready"]], 30, true);
+  for (const line of tableLines) {
+    assert.equal(line.length <= 30, true, `Table overflow: ${line}`);
+    assert.equal(/[^\x20-\x7e]/.test(line), false);
+  }
+});
+
+test("autocomplete: slash commands and @ file mentions", () => {
+  const cmds = [
+    { name: "/model", description: "Switch model" },
+    { name: "/mode", description: "Cycle mode" },
+    { name: "/theme", description: "Switch theme" },
+  ];
+  const files = ["src/App.tsx", "src/core/themes.ts", "package.json"];
+
+  const slashState = computeAutocomplete("/mo", cmds, files);
+  assert.ok(slashState);
+  assert.equal(slashState.trigger, "/");
+  assert.equal(slashState.items.length, 2);
+  assert.equal(applyAutocompleteItem("/mo", slashState, slashState.items[0]), slashState.items[0].insertText);
+
+  const atState = computeAutocomplete("inspect @the", cmds, files);
+  assert.ok(atState);
+  assert.equal(atState.trigger, "@");
+  assert.equal(atState.items[0].label, "@src/core/themes.ts");
+  assert.equal(applyAutocompleteItem("inspect @the", atState, atState.items[0]), "inspect @src/core/themes.ts ");
+
+  assert.equal(computeAutocomplete("plain text", cmds, files), null);
+});
+
+test("notifications & slots: opt-in gating, OSC formatting & 9 plugin slots", () => {
+  const written: string[] = [];
+  assert.equal(
+    dispatchAttentionNotification("done", { enabled: false, volume: 0.7 }, (s) => written.push(s)),
+    false,
+  );
+  assert.equal(written.length, 0);
+
+  assert.equal(
+    dispatchAttentionNotification("permission", { enabled: true, volume: 0.8 }, (s) => written.push(s)),
+    true,
+  );
+  assert.equal(written.length, 1);
+  assert.equal(written[0].includes("\x1b]9;"), true);
+  assert.equal(buildOscNotificationSequence("T", "B", true), "\x07");
+
+  const registry = createSlotRegistry();
+  assert.equal(registry.listSlots().length, 9);
+  assert.deepEqual(registry.listSlots(), UI_PLUGIN_SLOTS);
+  const unsub = registry.register("sidebar.footer", "p1", () => null);
+  assert.equal(registry.get("sidebar.footer").length, 1);
+  unsub();
+  assert.equal(registry.get("sidebar.footer").length, 0);
+});
+
+test("agy-bridge: real agy.exe v1.6.4 stream-json args, model/effort reconciliation & native event schema", () => {
+  // Model/effort conflict reconciliation
+  assert.deepEqual(reconcileModelAndEffort("gemini-4-neon-high", "low"), {
+    model: "gemini-4-neon",
+    effort: "low",
+  });
+  assert.deepEqual(reconcileModelAndEffort("gemini-4-neon-high", "high"), {
+    model: "gemini-4-neon-high",
+    effort: "high",
+  });
+  assert.deepEqual(reconcileModelAndEffort("gemini-4-neon", "low"), {
+    model: "gemini-4-neon",
+    effort: "low",
+  });
+
+  // Real agy.exe print-stream args: -p=<prompt> at end, never swallows --output-format
+  const args = buildAgyPrintStreamArgs("-test prompt", {
+    mode: "plan",
+    model: "gemini-4-neon-high",
+    effort: "low",
+  });
+  assert.equal(args[0], "--output-format");
+  assert.equal(args[1], "stream-json");
+  assert.equal(args.includes("gemini-4-neon"), true);
+  assert.equal(args[args.length - 1], "-p=-test prompt");
+
+  // Native agy.exe v1.6.4 event-keyed NDJSON parsing
+  assert.deepEqual(
+    parseAgyNdjsonLine('{"event":"init","conversation_id":"conv-abc","init":{"cwd":"."}}'),
+    { type: "session_init", conversationId: "conv-abc" },
+  );
+  assert.equal(
+    parseAgyNdjsonLine('{"event":"step_update","step_update":{"state":"DONE","step_type":"user_input"}}'),
+    null,
+  );
+  assert.deepEqual(
+    parseAgyNdjsonLine('{"event":"step_update","step_update":{"state":"ACTIVE","step_type":"agent_response","text_delta":"PONG"}}'),
+    { type: "text_delta", text: "PONG" },
+  );
+  assert.deepEqual(
+    parseAgyNdjsonLine('{"event":"step_update","step_update":{"state":"ACTIVE","step_type":"thought","text_delta":"hmm"}}'),
+    { type: "reasoning_delta", text: "hmm" },
+  );
+  assert.deepEqual(
+    parseAgyNdjsonLine('{"event":"result","result":{"status":"SUCCESS","response":"PONG\\n"}}'),
+    { type: "turn_done", responseText: "PONG\n" },
+  );
+  assert.deepEqual(
+    parseAgyNdjsonLine('{"event":"result","result":{"status":"ERROR","error":"bad effort"}}'),
+    { type: "error", message: "bad effort" },
+  );
+});
+
+test("regression: narrow table zero-overflow, TS #private syntax, ACP blank-line diff & single-BEL OSC", () => {
+  // 4-column table at narrow width 20 must never exceed 20 cols
+  const narrowTable = formatGridTable(
+    ["LongColumnA", "LongColumnB", "C", "D"],
+    [["1234567890", "abcdefghij", "x", "y"]],
+    20,
+    true,
+  );
+  for (const line of narrowTable) {
+    assert.equal([...line].length <= 20, true, `Narrow table overflow (${[...line].length} > 20): ${line}`);
+  }
+
+  // TS #privateField should not eat `= 42;` as a comment
+  const tsTokens = tokenizeCodeLine("class A { #x = 42; }", "ts");
+  assert.equal(tsTokens.some((t) => t.kind === "number" && t.text === "42"), true);
+  const pyTokens = tokenizeCodeLine("x = 42 # py comment", "python");
+  assert.equal(pyTokens.some((t) => t.kind === "comment"), true);
+
+  // ACP blank-line preservation and new-file diff
+  const newFileDiff = buildUnifiedDiffText("new.ts", undefined, "a\n\nb");
+  assert.equal(newFileDiff.includes("--- /dev/null"), true);
+  assert.equal(newFileDiff.includes("+\n+b"), true);
+
+  // ACP config_option_update & safe respondPermission when closed
+  const cfgEv = parseAcpSessionUpdate({
+    sessionUpdate: "config_option_update",
+    configOptions: [{ id: "mode", currentValue: "plan" }],
+  });
+  assert.deepEqual(cfgEv, [{ type: "mode_update", modeId: "plan" }]);
+  const closedClient = new AgyAcpClient();
+  assert.equal(closedClient.respondPermission(1, "allow_once"), false);
+
+  // Single BEL in OSC notification sequence
+  const osc = buildOscNotificationSequence("Title", "Body", false);
+  assert.equal((osc.match(/\x07/g) ?? []).length, 1);
+
+  // tool_call_update without title/kind/status/locations preserves existing fields (undefined instead of overwriting)
+  const statusOnlyUpdate = parseAcpSessionUpdate({
+    sessionUpdate: "tool_call_update",
+    toolCallId: "tc-preserve",
+    status: "completed",
+  });
+  assert.deepEqual(statusOnlyUpdate, [
+    { type: "tool_update", id: "tc-preserve", status: "completed", title: undefined, target: undefined },
+  ]);
+
+  const statusOmittedUpdate = parseAcpSessionUpdate({
+    sessionUpdate: "tool_call_update",
+    toolCallId: "tc-partial",
+    locations: [{ path: "src/App.tsx" }],
+  });
+  assert.deepEqual(statusOmittedUpdate, [
+    { type: "tool_update", id: "tc-partial", status: undefined, title: undefined, target: "src/App.tsx" },
+  ]);
+
+  const titledUpdate = parseAcpSessionUpdate({
+    sessionUpdate: "tool_call_update",
+    toolCallId: "tc-renamed",
+    status: "failed",
+    title: "  Run tests (exit 1) ",
+  });
+  assert.deepEqual(titledUpdate, [
+    { type: "tool_update", id: "tc-renamed", status: "failed", title: "Run tests (exit 1)", target: undefined },
+  ]);
+
+  // monoSanitize maps connected/disconnected icons to readable 7-bit ASCII
+  assert.equal(monoSanitize("\u2713 Theme \u00b7 \u00d7"), "OK Theme - x");
+  assert.equal(/[^\t\n\x20-\x7e]/.test(monoSanitize("\u2713\u00d7\u2717\u2192")), false);
+});
+
+test("model & effort deduplication: splitModelIdAndEffort, stripModelEffortLabel, normalizeBaseModels & config upgrade", () => {
+  assert.deepEqual(splitModelIdAndEffort("gemini-helium-low"), {
+    baseModelId: "gemini-helium",
+    embeddedEffort: "low",
+  });
+  assert.deepEqual(splitModelIdAndEffort("gemini-pro-orchestrator-neon"), {
+    baseModelId: "gemini-pro-orchestrator-neon",
+  });
+  assert.equal(stripModelEffortLabel("Gemini Helium (Low)"), "Gemini Helium");
+  assert.equal(stripModelEffortLabel("Gemini Neon (XHigh)"), "Gemini Neon");
+  assert.equal(stripModelEffortLabel("Gemini Neon (Extra)"), "Gemini Neon");
+  assert.equal(stripModelEffortLabel("Orchestrator (Neon)"), "Orchestrator (Neon)");
+  assert.equal(stripModelEffortLabel("Orchestrator (Carbon)"), "Orchestrator (Carbon)");
+
+  const deduped = normalizeBaseModels([
+    { id: "gemini-helium-high", label: "Gemini Helium (High)" },
+    { id: "gemini-helium-xhigh", label: "Gemini Helium (XHigh)" },
+    { id: "gemini-helium-medium", label: "Gemini Helium (Medium)" },
+    { id: "gemini-helium-low", label: "Gemini Helium (Low)" },
+    { id: "gemini-pro-orchestrator-neon", label: "Orchestrator (Neon)" },
+    { id: "gemini-pro-orchestrator", label: "Orchestrator (Carbon)" },
+  ]);
+  assert.deepEqual(deduped, [
+    { id: "gemini-helium", label: "Gemini Helium" },
+    { id: "gemini-pro-orchestrator-neon", label: "Orchestrator (Neon)" },
+    { id: "gemini-pro-orchestrator", label: "Orchestrator (Carbon)" },
+  ]);
+
+  // config loadConfig normalizes legacy saved effort-suffixed model IDs
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-model-norm-"));
+  try {
+    fs.writeFileSync(
+      path.join(tmpDir, "config.json"),
+      JSON.stringify({ model: "gemini-helium-low", effort: "high" }),
+    );
+    const loaded = loadConfig(tmpDir);
+    assert.equal(loaded.model, "gemini-helium");
+    assert.equal(loaded.effort, "high");
+    assert.equal(DEFAULT_CONFIG.model, "gemini-4-neon");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // config_option_update emits model_update and effort_update alongside mode_update
+  const updates = parseAcpSessionUpdate({
+    sessionUpdate: "config_option_update",
+    configOptions: [
+      { id: "model", currentValue: "gemini-helium-low" },
+      { id: "thought_level", currentValue: "medium" },
+      { id: "mode", currentValue: "plan" },
+    ],
+  });
+  assert.deepEqual(updates, [
+    { type: "model_update", modelId: "gemini-helium" },
+    { type: "effort_update", effort: "medium" },
+    { type: "mode_update", modeId: "plan" },
+  ]);
+});
+
+test("acp-client: session/new prefers configOptions model + thought_level over flattened availableModels", async () => {
+  const mockServerScript = `
+    process.stdin.setEncoding("utf8");
+    let buf = "";
+    const send = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+    process.stdin.on("data", (c) => {
+      buf += c;
+      const lines = buf.split(/\\r?\\n/);
+      buf = lines.pop() || "";
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        const msg = JSON.parse(line);
+        if (msg.method === "initialize") {
+          send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentInfo: { name: "MockACP", version: "1.6.4" } } });
+        } else if (msg.method === "session/new") {
+          send({
+            jsonrpc: "2.0",
+            id: msg.id,
+            result: {
+              sessionId: "sess-cfg",
+              models: {
+                currentModelId: "gemini-helium-low",
+                availableModels: [
+                  { modelId: "gemini-helium-low", name: "Gemini Helium (Low)" },
+                  { modelId: "gemini-helium-high", name: "Gemini Helium (High)" },
+                ],
+              },
+              configOptions: [
+                {
+                  id: "model",
+                  currentValue: "gemini-helium",
+                  options: [
+                    { value: "gemini-helium", name: "Gemini Helium" },
+                    { value: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+                  ],
+                },
+                {
+                  id: "thought_level",
+                  currentValue: "low",
+                  options: [
+                    { value: "low", name: "Low" },
+                    { value: "medium", name: "Medium" },
+                    { value: "high", name: "High" },
+                    { value: "xhigh", name: "Extra" },
+                  ],
+                },
+              ],
+            },
+          });
+        } else if (msg.method === "session/set_config_option") {
+          send({ jsonrpc: "2.0", id: msg.id, result: { ok: true } });
+        }
+      }
+    });
+  `;
+
+  const client = new AgyAcpClient({
+    command: process.execPath,
+    args: ["-e", mockServerScript],
+    rpcTimeoutMs: 5000,
+  });
+  try {
+    await client.initialize();
+    const sess = await client.newSession();
+    assert.deepEqual(sess.models, [
+      { modelId: "gemini-helium", name: "Gemini Helium" },
+      { modelId: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+    ]);
+    assert.equal(sess.currentModelId, "gemini-helium");
+    assert.equal(sess.currentEffort, "low");
+    assert.equal(sess.thoughtLevels?.length, 4);
+    await client.setModel("gemini-helium-low");
+  } finally {
+    client.close();
+  }
+});
+
+test("mouse: parseSgrMouseInput, isMouseEscapeChunk, hitTestSidebar & hitTestModalPicker", () => {
+  // With and without leading ESC (Ink strips ESC before passing to useInput)
+  assert.deepEqual(parseSgrMouseInput("[<35;82;4M"), {
+    action: "move",
+    button: "none",
+    x: 82,
+    y: 4,
+    shift: false,
+    meta: false,
+    ctrl: false,
+  });
+  assert.deepEqual(parseSgrMouseInput("\x1b[<0;10;20M"), {
+    action: "down",
+    button: "left",
+    x: 10,
+    y: 20,
+    shift: false,
+    meta: false,
+    ctrl: false,
+  });
+  assert.deepEqual(parseSgrMouseInput("[<0;10;20m"), {
+    action: "up",
+    button: "left",
+    x: 10,
+    y: 20,
+    shift: false,
+    meta: false,
+    ctrl: false,
+  });
+  assert.deepEqual(parseSgrMouseInput("[<64;5;6M"), {
+    action: "wheelUp",
+    button: "none",
+    x: 5,
+    y: 6,
+    shift: false,
+    meta: false,
+    ctrl: false,
+  });
+  assert.deepEqual(parseSgrMouseInput("[<65;5;6M"), {
+    action: "wheelDown",
+    button: "none",
+    x: 5,
+    y: 6,
+    shift: false,
+    meta: false,
+    ctrl: false,
+  });
+  // Shift + Ctrl + left click
+  assert.deepEqual(parseSgrMouseInput("[<20;3;4M"), {
+    action: "down",
+    button: "left",
+    x: 3,
+    y: 4,
+    shift: true,
+    meta: false,
+    ctrl: true,
+  });
+  assert.equal(parseSgrMouseInput("hello"), null);
+  assert.equal(isMouseEscapeChunk("[<35;10;12M"), true);
+  assert.equal(isMouseEscapeChunk("[<35;10"), true);
+  assert.equal(isMouseEscapeChunk("[Mabc"), true);
+  assert.equal(isMouseEscapeChunk("hello"), false);
+
+  const baseSpec = {
+    width: 42,
+    height: 29,
+    paneMode: "sidebar" as const,
+    agyMode: "auto",
+    effortLabel: "low",
+    diffMode: "split",
+    hasContext: true,
+    usageGroups: [
+      {
+        name: "Gemini Models",
+        buckets: [
+          { id: "w", name: "Weekly", window: "weekly", remainingFraction: 0.15 },
+          { id: "5h", name: "5h", window: "5h", remainingFraction: 0.05 },
+        ],
+      },
+    ],
+    usageHistory: [0.2, 0.5, 0.8],
+    mcpServers: [
+      { name: "openpencil", type: "stdio", status: "enabled", command: "openpencil-mcp" },
+      { name: "rea", type: "stdio", status: "enabled", command: "rea" },
+    ],
+    modifiedFiles: [{ path: "src/App.tsx", additions: 5, deletions: 2 }],
+    conversations: [
+      { id: "conv-1", size: "1 MB", modified: "2026-12-27 10:00", status: "idle", title: "First" },
+      { id: "conv-2", size: "2 MB", modified: "2026-12-27 11:00", status: "waiting", title: "Second" },
+    ],
+  };
+
+  // Tabs (row 1, contentX starts at localX=2)
+  assert.deepEqual(hitTestSidebar(3, 1, baseSpec), { kind: "tab", pane: "sidebar" });
+  assert.deepEqual(hitTestSidebar(11, 1, baseSpec), { kind: "tab", pane: "agentview" });
+  assert.deepEqual(hitTestSidebar(20, 1, baseSpec), { kind: "tab", pane: "shell" });
+  assert.deepEqual(hitTestSidebar(39, 1, baseSpec), { kind: "tab_cycle" });
+
+  // Title & mode / effort / diff horizontal segments
+  assert.deepEqual(hitTestSidebar(3, 3, baseSpec), { kind: "title" });
+  assert.deepEqual(hitTestSidebar(2, 4, baseSpec), { kind: "mode" });
+  assert.deepEqual(hitTestSidebar(10, 4, baseSpec), { kind: "effort" });
+  assert.deepEqual(hitTestSidebar(16, 4, baseSpec), { kind: "diff" });
+  assert.deepEqual(hitTestSidebar(3, 5, baseSpec), { kind: "model" });
+  assert.deepEqual(hitTestSidebar(3, 6, baseSpec), { kind: "transport" });
+  assert.deepEqual(hitTestSidebar(3, 7, baseSpec), { kind: "thinking" });
+  assert.deepEqual(hitTestSidebar(3, 8, baseSpec), { kind: "context" });
+
+  // Quota header (row 10), group name (11), buckets (12, 13), sparkline (14)
+  assert.deepEqual(hitTestSidebar(3, 10, baseSpec), { kind: "quota_header" });
+  assert.deepEqual(hitTestSidebar(3, 12, baseSpec), {
+    kind: "quota_bucket",
+    groupIndex: 0,
+    bucketIndex: 0,
+    label: "weekly",
+    pct: 15,
+  });
+  const sparkHit = hitTestSidebar(2 + 22, 14, baseSpec);
+  assert.equal(sparkHit?.kind, "sparkline");
+  if (sparkHit?.kind === "sparkline") {
+    assert.equal(sparkHit.col, 22);
+    assert.equal(sparkHit.value, 0.8);
+  }
+
+  // MCP header (row 16), items (17, 18), modified header (20), item (21)
+  assert.deepEqual(hitTestSidebar(3, 16, baseSpec), { kind: "mcp_header" });
+  assert.deepEqual(hitTestSidebar(3, 17, baseSpec), { kind: "mcp_item", index: 0, name: "openpencil" });
+  assert.deepEqual(hitTestSidebar(3, 21, baseSpec), { kind: "modified_item", index: 0, path: "src/App.tsx" });
+
+  // AgentView conversation rows (start at localY=6, 2 rows each)
+  assert.deepEqual(hitTestSidebar(4, 6, { ...baseSpec, paneMode: "agentview" }), {
+    kind: "conversation",
+    index: 0,
+    id: "conv-1",
+  });
+  assert.deepEqual(hitTestSidebar(4, 8, { ...baseSpec, paneMode: "agentview" }), {
+    kind: "conversation",
+    index: 1,
+    id: "conv-2",
+  });
+
+  // Shell area
+  assert.deepEqual(hitTestSidebar(5, 10, { ...baseSpec, paneMode: "shell" }), {
+    kind: "shell_area",
+  });
+
+  // Equality helper
+  assert.equal(
+    sameSidebarHoverTarget({ kind: "tab", pane: "shell" }, { kind: "tab", pane: "shell" }),
+    true,
+  );
+  assert.equal(
+    sameSidebarHoverTarget({ kind: "sparkline", col: 2, value: 0.2 }, { kind: "sparkline", col: 3, value: 0.2 }),
+    false,
+  );
+
+  // ModalPicker hit testing
+  assert.deepEqual(
+    hitTestModalPicker(1, 1, {
+      terminalWidth: 100,
+      terminalHeight: 30,
+      size: "medium",
+      hasSubtitle: false,
+      visibleCount: 4,
+    }),
+    { kind: "outside" },
+  );
+  assert.deepEqual(
+    hitTestModalPicker(50, 7 + 5 + 1, {
+      terminalWidth: 100,
+      terminalHeight: 30,
+      size: "medium",
+      hasSubtitle: false,
+      visibleCount: 4,
+    }),
+    { kind: "option", visibleIndex: 0 },
+  );
+
+  // extractSgrMouseEvents handles mixed, split, and standalone Esc chunks safely
+  const mixed = extractSgrMouseEvents("a\x1b[<35;62;11Mb");
+  assert.equal(mixed.passthrough, "ab");
+  assert.equal(mixed.pending, "");
+  assert.equal(mixed.events.length, 1);
+  assert.equal(mixed.events[0].action, "move");
+  assert.equal(mixed.events[0].x, 62);
+  assert.equal(mixed.events[0].y, 11);
+
+  const part1 = extractSgrMouseEvents("\x1b[<0;70;");
+  assert.equal(part1.passthrough, "");
+  assert.equal(part1.events.length, 0);
+  assert.equal(part1.pending, "\x1b[<0;70;");
+
+  const part2 = extractSgrMouseEvents("2M", part1.pending);
+  assert.equal(part2.passthrough, "");
+  assert.equal(part2.pending, "");
+  assert.deepEqual(part2.events, [
+    { action: "down", button: "left", x: 70, y: 2, shift: false, meta: false, ctrl: false },
+  ]);
+
+  const escOnly = extractSgrMouseEvents("\x1b");
+  assert.equal(escOnly.passthrough, "\x1b");
+  assert.equal(escOnly.pending, "");
+  assert.equal(escOnly.events.length, 0);
+
+  // hitTestSidebar with empty effortLabel (non-thinking model like Orchestrator) & separator gap
+  const noEffortSpec = { ...baseSpec, effortLabel: "" };
+  assert.deepEqual(hitTestSidebar(2, 4, noEffortSpec), { kind: "mode" });
+  assert.equal(hitTestSidebar(6, 4, noEffortSpec), null); // separator " · "
+  assert.deepEqual(hitTestSidebar(9, 4, noEffortSpec), { kind: "diff" });
+  assert.equal(hitTestSidebar(6, 4, baseSpec), null); // separator between mode and effort
+
+  // config_option_update emits thought_levels_update with options, and empty array when omitted for model
+  const claudeUpdate = parseAcpSessionUpdate({
+    sessionUpdate: "config_option_update",
+    configOptions: [
+      { id: "model", currentValue: "claude-opus-5-5" },
+      {
+        id: "thought_level",
+        currentValue: "medium",
+        options: [
+          { value: "low", name: "Low" },
+          { value: "medium", name: "Medium" },
+          { value: "high", name: "High" },
+        ],
+      },
+    ],
+  });
+  assert.deepEqual(claudeUpdate.find((e) => e.type === "thought_levels_update"), {
+    type: "thought_levels_update",
+    levels: [
+      { value: "low", name: "Low" },
+      { value: "medium", name: "Medium" },
+      { value: "high", name: "High" },
+    ],
+    currentEffort: "medium",
+  });
+
+  const orchUpdate = parseAcpSessionUpdate({
+    sessionUpdate: "config_option_update",
+    configOptions: [{ id: "model", currentValue: "gemini-pro-orchestrator-neon" }],
+  });
+  assert.deepEqual(orchUpdate.find((e) => e.type === "thought_levels_update"), {
+    type: "thought_levels_update",
+    levels: [],
+  });
+});
+
+test("primitives: LOGO_AGY_PIXEL_MARK builds 5x12 half-block rainbow rows", () => {
+  assert.equal(LOGO_AGY_PIXEL_MARK.length, 10);
+  for (const row of LOGO_AGY_PIXEL_MARK) {
+    assert.equal(row.length, 12);
+  }
+  const rows = buildPixelLogoRows();
+  assert.equal(rows.length, 5);
+  for (const row of rows) {
+    assert.equal(row.length, 12);
+    for (const cell of row) {
+      assert.equal(cell.char === " " || cell.char === "\u2580" || cell.char === "\u2584", true);
+      if (cell.fg) assert.equal(/^#[0-9a-f]{6}$/i.test(cell.fg), true);
+      if (cell.bg) assert.equal(/^#[0-9a-f]{6}$/i.test(cell.bg), true);
+    }
+  }
+  assert.deepEqual(rows[0][5], { char: "\u2580", fg: "#f2922e", bg: "#f6912e" });
+  assert.deepEqual(rows[4][0], { char: "\u2584", fg: "#67b9f4" });
+
+  // Persistent showThinking defaults to true and round-trips false cleanly
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-thinking-"));
+  try {
+    assert.equal(DEFAULT_CONFIG.showThinking, true);
+    saveConfig({ showThinking: false }, tmpDir);
+    assert.equal(loadConfig(tmpDir).showThinking, false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
