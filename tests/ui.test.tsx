@@ -330,6 +330,7 @@ test("UI Ink regression: inline ModalPicker in --mini, narrow Sidebar tabs, mid-
       stdin: stdin as unknown as NodeJS.ReadStream,
       patchConsole: false,
       exitOnCtrlC: false,
+      interactive: true,
     },
   );
 
@@ -444,6 +445,7 @@ test("UI regression: ToastNotification mono sanitization & runtime /mono toggle"
       stdin: io.stdin as unknown as NodeJS.ReadStream,
       patchConsole: false,
       exitOnCtrlC: false,
+      interactive: true,
     },
   );
   try {
@@ -668,6 +670,7 @@ test("UI regression: ACP cancel, mid-stream failure, pre-stream fallback & tool_
       stdin: io.stdin as unknown as NodeJS.ReadStream,
       patchConsole: false,
       exitOnCtrlC: false,
+      interactive: true,
     },
   );
 
@@ -757,6 +760,7 @@ test("UI regression: spawned right-pane shell processes are terminated on unmoun
         stdin: io.stdin as unknown as NodeJS.ReadStream,
         patchConsole: false,
         exitOnCtrlC: false,
+        interactive: true,
       },
     );
     try {
@@ -877,6 +881,7 @@ test("UI regression: tool_update partial patches, reused toolCallId isolation, P
         stdin: io.stdin as unknown as NodeJS.ReadStream,
         patchConsole: false,
         exitOnCtrlC: false,
+        interactive: true,
       },
     );
     try {
@@ -921,6 +926,7 @@ test("UI regression: tool_update partial patches, reused toolCallId isolation, P
         stdin: io.stdin as unknown as NodeJS.ReadStream,
         patchConsole: false,
         exitOnCtrlC: false,
+        interactive: true,
       },
     );
     try {
@@ -973,6 +979,7 @@ test("UI regression: tool_update partial patches, reused toolCallId isolation, P
         stdin: io.stdin as unknown as NodeJS.ReadStream,
         patchConsole: false,
         exitOnCtrlC: false,
+        interactive: true,
       },
     );
     try {
@@ -1133,6 +1140,7 @@ test("UI regression: SGR mouse hover, click tabs, mode/model/sparkline reactivit
       stdin: io.stdin as unknown as NodeJS.ReadStream,
       patchConsole: false,
       exitOnCtrlC: false,
+      interactive: true,
     },
   );
   try {
@@ -1350,6 +1358,7 @@ test("UI regression: Sidebar & PromptBox thinking effort stay synced across ACP 
       stdin: io.stdin as unknown as NodeJS.ReadStream,
       patchConsole: false,
       exitOnCtrlC: false,
+      interactive: true,
     },
   );
   try {
@@ -1439,6 +1448,7 @@ test("UI regression: hide/show thinking sequence (/thinking & Ctrl+O) and clampe
       stdin: io.stdin as unknown as NodeJS.ReadStream,
       patchConsole: false,
       exitOnCtrlC: false,
+      interactive: true,
     },
   );
   try {
@@ -1510,6 +1520,7 @@ test("UI v1.0: multi-line composer, smart bracketed paste, persistent history & 
       stdin: io.stdin as unknown as NodeJS.ReadStream,
       patchConsole: false,
       exitOnCtrlC: false,
+      interactive: true,
     },
   );
   try {
@@ -1625,6 +1636,7 @@ test("UI v1.0: editorial readability (thinking chip default, auto-unified diff +
       stdin: io.stdin as unknown as NodeJS.ReadStream,
       patchConsole: false,
       exitOnCtrlC: false,
+      interactive: true,
     },
   );
   try {
@@ -1675,6 +1687,7 @@ test("UI v1.0: mouse footer/mouse toggle, sticky scroll, preflight banner, /new,
       stdin: io.stdin as unknown as NodeJS.ReadStream,
       patchConsole: false,
       exitOnCtrlC: false,
+      interactive: true,
     },
   );
   try {
@@ -1749,6 +1762,7 @@ rl.on("line", (line) => {
       stdin: io2.stdin as unknown as NodeJS.ReadStream,
       patchConsole: false,
       exitOnCtrlC: false,
+      interactive: true,
     },
   );
   try {
