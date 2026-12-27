@@ -561,7 +561,7 @@ export class AgyAcpClient {
     const res = await this.request("initialize", {
       protocolVersion: 1,
       clientCapabilities: {},
-      clientInfo: { name: "agyui", version: "1.0.0" },
+      clientInfo: { name: "agyui", version: "0.2.0" },
     });
     const agentName = String(res?.agentInfo?.name ?? "Antigravity ACP");
     const agentVersion = String(res?.agentInfo?.version ?? "1.6.4");

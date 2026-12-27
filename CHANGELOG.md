@@ -2,7 +2,7 @@
 
 All notable changes to **agyui** are documented in this file.
 
-## [1.0.0] - 2026-12-27
+## [0.2.0] - 2026-12-27 (Demo 0.2.0)
 
 ### Added
 - **Multi-line Composer & Smart Input (`src/core/composer.ts`, `src/core/history.ts`)**:
@@ -30,7 +30,7 @@ All notable changes to **agyui** are documented in this file.
 ### Changed
 - **Thinking sequence hidden by default**: `DEFAULT_CONFIG.showThinking` is now `false` (shows a compact clickable `▸ Thinking · Ctrl+O` chip; reveal full reasoning anytime via `Ctrl+O`, `/thinking`, or Sidebar click). Use `--show-thinking` to start expanded.
 - Toast notifications now offset below the preflight banner when visible so neither obscures the other.
-- ACP `clientInfo.version` bumped to `1.0.0`.
+- ACP `clientInfo.version` bumped to `0.2.0`.
 
 ## [0.1.0] - 2026-12-26
 

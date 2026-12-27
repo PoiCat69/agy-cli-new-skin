@@ -1,6 +1,6 @@
 {
   "name": "agyui",
-  "version": "1.0.0",
+  "version": "0.2.0",
   "type": "module",
   "description": "AGY CLI OpenCode-style TUI built with Node.js (v24) + Ink (React + TypeScript)",
   "license": "MIT",
