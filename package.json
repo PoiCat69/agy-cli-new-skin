@@ -2,8 +2,14 @@
   "name": "agyui",
   "version": "0.1.0",
   "type": "module",
-  "private": true,
   "description": "AGY CLI OpenCode-style TUI built with Node.js (v24) + Ink (React + TypeScript)",
+  "repository": "github:PoiCat69/agy-cli-new-skin",
+  "files": [
+    "bin",
+    "src",
+    "preview.mjs",
+    "README.md"
+  ],
   "engines": {
     "node": ">=24.0.0"
   },
@@ -20,12 +26,12 @@
   },
   "dependencies": {
     "ink": "^8.0.0",
-    "react": "^19.3.1"
+    "react": "^19.3.1",
+    "tsx": "^4.23.16"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
     "@types/react": "^19.3.4",
-    "tsx": "^4.23.16",
     "typescript": "^7.1.2"
   }
 }
