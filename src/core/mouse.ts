@@ -3,6 +3,7 @@
 
 import { getDialogTopOffset, getDialogWidth, type DialogSize } from "./layout.ts";
 import type { AgyConversationItem, AgyMcpItem, AgyUsageGroup } from "./agy-control.ts";
+import type { PromptFooterLayout, PromptFooterTarget } from "./composer.ts";
 import type { ActiveRightPane, ModifiedFileStat } from "../components/Sidebar.tsx";
 
 /** Enable basic click + all-motion hover + SGR 1006 extended coordinate reporting */
@@ -389,6 +390,107 @@ export function hitTestModalPicker(
 
 const SGR_MOUSE_GLOBAL_RE = /\x1b\[<(\d+);(\d+);(\d+)([Mm])/g;
 const INCOMPLETE_SGR_TAIL_RE = /\x1b\[<[0-9;]*$/;
+
+/** Hit-test the 0-based X coordinate on the PromptBox footer line. */
+export function hitTestPromptFooter(
+  localX: number,
+  layout: PromptFooterLayout,
+): PromptFooterTarget | null {
+  if (localX < 0) return null;
+  if (localX >= layout.mode.start && localX < layout.mode.end) {
+    return { kind: "mode" };
+  }
+  if (layout.model && localX >= layout.model.start && localX < layout.model.end) {
+    return { kind: "model" };
+  }
+  if (layout.effort && localX >= layout.effort.start && localX < layout.effort.end) {
+    return { kind: "effort" };
+  }
+  if (layout.commands && localX >= layout.commands.start && localX < layout.commands.end) {
+    return { kind: "commands" };
+  }
+  return null;
+}
+
+/**
+ * Hit-test option buttons in `PermissionDock` (0-based coordinates relative to dock top-left).
+ * Mirrors `paddingX={2}`, `paddingY={1}`, header/title/(optional summary)/blank row, and `gap={2}`.
+ */
+export function hitTestPermissionDock(
+  localX: number,
+  localY: number,
+  spec: {
+    width: number;
+    options: Array<{ name: string }>;
+    hasSummary: boolean;
+    dockHeight?: number;
+  },
+): number | null {
+  if (localX < 0 || localX >= spec.width || localY < 0) return null;
+  const optionStartX = 1 + 2; // left border + paddingX
+  const maxLineX = spec.width - 2; // right paddingX
+  const buttonsStartRow = spec.dockHeight !== undefined
+    ? spec.dockHeight - 2
+    : 1 + 1 + 1 + (spec.hasSummary ? 1 : 0) + 1;
+
+  // Build wrapped button layout rows matching Ink flexbox `flexWrap="wrap"` with `gap={2}`
+  const rows: Array<Array<{ index: number; start: number; end: number }>> = [[]];
+  let cursor = optionStartX;
+  for (let i = 0; i < spec.options.length; i++) {
+    const labelLen = [...` [${i + 1}] ${spec.options[i].name} `].length;
+    if (rows[rows.length - 1].length > 0 && cursor + labelLen > maxLineX) {
+      rows.push([]);
+      cursor = optionStartX;
+    }
+    rows[rows.length - 1].push({ index: i, start: cursor, end: cursor + labelLen });
+    cursor += labelLen + 2; // gap={2}
+  }
+
+  const firstButtonRow =
+    spec.dockHeight !== undefined ? buttonsStartRow - (rows.length - 1) : buttonsStartRow;
+  const rowIdx = localY - firstButtonRow;
+  if (rowIdx < 0 || rowIdx >= rows.length) return null;
+  for (const btn of rows[rowIdx]) {
+    if (localX >= btn.start && localX < btn.end) {
+      return btn.index;
+    }
+  }
+  return null;
+}
+
+/**
+ * Hit-test rows inside `AutocompletePopover` (0-based coordinates relative to popover top-left).
+ * Mirrors `paddingY={1}` + header row + 1 row per item (plus optional classic border in mono).
+ */
+export function hitTestAutocomplete(
+  localX: number,
+  localY: number,
+  spec: { width: number; itemCount: number; mono?: boolean },
+): number | null {
+  if (spec.itemCount <= 0) return null;
+  const border = spec.mono ? 1 : 0;
+  if (localX < border || localX >= spec.width - border) return null;
+  const firstItemRow = border + 1 + 1; // top border + paddingY + header row
+  const idx = localY - firstItemRow;
+  if (idx >= 0 && idx < spec.itemCount) return idx;
+  return null;
+}
+
+/**
+ * Map a clicked row on the vertical transcript scrollbar track (`0..viewportHeight-1`)
+ * to the corresponding bottom-relative `transcriptScroll` value (`0..maxScroll`).
+ */
+export function hitTestTranscriptScrollbar(
+  localY: number,
+  viewportHeight: number,
+  maxScroll: number,
+): number {
+  if (viewportHeight <= 1 || maxScroll <= 0) return 0;
+  const clampedY = Math.max(0, Math.min(viewportHeight - 1, localY));
+  const ratioFromTop = clampedY / (viewportHeight - 1);
+  const targetScrollTop = Math.round(ratioFromTop * maxScroll);
+  return Math.max(0, Math.min(maxScroll, maxScroll - targetScrollTop));
+}
 
 /**
  * Extract complete SGR 1006 mouse packets out of a raw stdin chunk, preserving

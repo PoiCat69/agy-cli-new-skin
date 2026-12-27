@@ -85,7 +85,7 @@ export function Sidebar({
   effortLabel,
   diffMode,
   transportLabel,
-  showThinking = true,
+  showThinking = false,
   contextUsed,
   contextSize,
   usageGroups,

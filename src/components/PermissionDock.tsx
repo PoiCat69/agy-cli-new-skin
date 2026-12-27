@@ -7,6 +7,7 @@ import { INK_PROMPT_BORDER_STYLE } from "../core/primitives.ts";
 export interface PermissionDockProps {
   request: AcpPermissionRequest;
   selectedIndex: number;
+  hoveredIndex?: number | null;
   width: number;
   theme: Record<string, any>;
   mono?: boolean;
@@ -15,6 +16,7 @@ export interface PermissionDockProps {
 export function PermissionDock({
   request,
   selectedIndex,
+  hoveredIndex = null,
   width,
   theme,
   mono = false,
@@ -72,6 +74,8 @@ export function PermissionDock({
       <Box flexDirection="row" gap={2} marginTop={1} flexWrap="wrap">
         {request.options.map((opt, idx) => {
           const isSelected = idx === selectedIndex;
+          const isHovered = hoveredIndex === idx;
+          const active = isSelected || isHovered;
           const color =
             opt.kind.includes("reject")
               ? (theme.hue.red["400"] as string)
@@ -82,10 +86,11 @@ export function PermissionDock({
           return (
             <Text
               key={opt.optionId}
-              color={mono ? undefined : isSelected ? theme.hue.neutral["900"] : color}
-              backgroundColor={mono ? undefined : isSelected ? color : undefined}
-              inverse={mono && isSelected}
-              bold={isSelected}
+              color={mono ? undefined : active ? theme.hue.neutral["900"] : color}
+              backgroundColor={mono ? undefined : active ? color : undefined}
+              inverse={mono && active}
+              underline={isHovered && !isSelected}
+              bold={active}
             >
               {` ${label} `}
             </Text>

@@ -76,3 +76,38 @@ export const shouldAutoShowSidebar = (
   if (preference === "hide") return false;
   return terminalWidth - verticalTabsWidth > LAYOUT.WIDE_BREAKPOINT;
 };
+
+export interface ScrollbarMetrics {
+  visible: boolean;
+  trackHeight: number;
+  thumbStart: number;
+  thumbSize: number;
+}
+
+/** Compute 1-column vertical transcript scrollbar thumb bounds. */
+export function computeScrollbarMetrics(
+  contentHeight: number,
+  viewportHeight: number,
+  scrollTop: number,
+): ScrollbarMetrics {
+  if (viewportHeight < 3 || contentHeight <= viewportHeight) {
+    return { visible: false, trackHeight: Math.max(0, viewportHeight), thumbStart: 0, thumbSize: 0 };
+  }
+  const thumbSize = Math.max(
+    1,
+    Math.min(viewportHeight, Math.round((viewportHeight / contentHeight) * viewportHeight)),
+  );
+  const maxScroll = contentHeight - viewportHeight;
+  const clampedTop = Math.max(0, Math.min(maxScroll, scrollTop));
+  const maxThumbStart = viewportHeight - thumbSize;
+  const thumbStart =
+    maxScroll > 0
+      ? Math.max(0, Math.min(maxThumbStart, Math.round((clampedTop / maxScroll) * maxThumbStart)))
+      : 0;
+  return {
+    visible: true,
+    trackHeight: viewportHeight,
+    thumbStart,
+    thumbSize,
+  };
+}

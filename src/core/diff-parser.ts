@@ -1,6 +1,8 @@
 // diff-parser.ts
 // Parser unified diff untuk Split Diff (> 120 col) & Unified Diff (<= 120 col)
 
+import type { DiffViewMode } from "./layout.ts";
+
 export interface DiffLine {
   kind: "add" | "remove" | "context" | "hunk";
   oldLine?: number;
@@ -93,6 +95,24 @@ export function buildSplitDiffRows(parsed: ParsedDiff): SplitDiffRow[] {
   }
   flushPending();
   return rows;
+}
+
+/**
+ * Auto-switch pure-add or pure-delete diffs (new/deleted files) to full-width unified mode
+ * instead of wasting half the screen on an empty column in split mode.
+ */
+export function resolveEffectiveDiffMode(
+  parsed: ParsedDiff,
+  requestedMode: DiffViewMode,
+): DiffViewMode {
+  if (
+    requestedMode === "split" &&
+    ((parsed.additions > 0 && parsed.deletions === 0) ||
+      (parsed.deletions > 0 && parsed.additions === 0))
+  ) {
+    return "unified";
+  }
+  return requestedMode;
 }
 
 /** Potong teks secara aman pada batas lebar kolom eksak */

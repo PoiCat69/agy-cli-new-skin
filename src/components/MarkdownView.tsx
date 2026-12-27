@@ -3,6 +3,8 @@ import { Box, Text } from "ink";
 import { monoSanitize } from "../core/frontend-modes.ts";
 import {
   formatGridTable,
+  formatOsc8Link,
+  parseInlineMarkdown,
   parseMarkdown,
   tokenizeCodeLine,
   type SyntaxTokenKind,
@@ -40,39 +42,49 @@ function syntaxColorFor(kind: SyntaxTokenKind, theme: Record<string, any>): stri
 }
 
 function renderInlineText(text: string, theme: Record<string, any>, mono: boolean): React.ReactNode {
-  const clean = mono ? monoSanitize(text) : text;
-  // Pecah inline code (`code`), **bold**, dan *italic*
-  const parts = clean.split(/(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*)/g);
-  return parts.map((part, idx) => {
-    if (!part) return null;
-    if (part.startsWith("`") && part.endsWith("`") && part.length >= 2) {
+  const segments = parseInlineMarkdown(text);
+  return segments.map((seg, idx) => {
+    if (seg.kind === "code") {
+      const codeText = mono ? monoSanitize(seg.text) : seg.text;
       return (
         <Text
           key={idx}
           color={mono ? undefined : theme.markdown?.code ?? theme.hue.green["400"]}
           backgroundColor={mono ? undefined : theme.background.raised.base}
         >
-          {` ${part.slice(1, -1)} `}
+          {` ${codeText} `}
         </Text>
       );
     }
-    if (part.startsWith("**") && part.endsWith("**") && part.length >= 4) {
+    if (seg.kind === "link") {
+      const rendered = formatOsc8Link(seg.label, seg.url, mono);
+      return (
+        <Text
+          key={idx}
+          color={mono ? undefined : theme.markdown?.link ?? theme.hue.blue["400"]}
+          underline={!mono}
+        >
+          {rendered}
+        </Text>
+      );
+    }
+    if (seg.kind === "bold") {
       return (
         <Text key={idx} color={mono ? undefined : theme.markdown?.strong ?? theme.text.base} bold>
-          {part.slice(2, -2)}
+          {mono ? monoSanitize(seg.text) : seg.text}
         </Text>
       );
     }
-    if (part.startsWith("*") && part.endsWith("*") && part.length >= 2) {
+    if (seg.kind === "italic") {
       return (
         <Text key={idx} color={mono ? undefined : theme.markdown?.emphasis ?? theme.text.base} italic={!mono}>
-          {part.slice(1, -1)}
+          {mono ? monoSanitize(seg.text) : seg.text}
         </Text>
       );
     }
     return (
       <Text key={idx} color={mono ? undefined : theme.markdown?.text ?? theme.text.base}>
-        {part}
+        {mono ? monoSanitize(seg.text) : seg.text}
       </Text>
     );
   });

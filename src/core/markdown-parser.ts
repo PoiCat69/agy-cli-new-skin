@@ -1,6 +1,112 @@
 // markdown-parser.ts
-// Parser Markdown (heading, code block, syntax highlighting, grid table, blockquote, list, hr)
+// Parser Markdown (heading, code block, syntax highlighting, grid table, blockquote, list, hr, inline links)
 // untuk editorial rendering di terminal dengan dukungan penuh mode --mono.
+
+import { monoSanitize } from "./frontend-modes.ts";
+
+export type InlineSegment =
+  | { kind: "text"; text: string }
+  | { kind: "code"; text: string }
+  | { kind: "bold"; text: string }
+  | { kind: "italic"; text: string }
+  | { kind: "link"; label: string; url: string };
+
+/**
+ * Parse inline markdown (`code`, `[label](url)`, `**bold**`, `*italic*`) left-to-right.
+ * Handles balanced parentheses inside URLs.
+ */
+export function parseInlineMarkdown(text: string): InlineSegment[] {
+  const segments: InlineSegment[] = [];
+  let plainBuf = "";
+  let i = 0;
+
+  const flushPlain = () => {
+    if (plainBuf) {
+      segments.push({ kind: "text", text: plainBuf });
+      plainBuf = "";
+    }
+  };
+
+  while (i < text.length) {
+    const ch = text[i];
+
+    // Inline code: `...`
+    if (ch === "`") {
+      const end = text.indexOf("`", i + 1);
+      if (end > i + 1) {
+        flushPlain();
+        segments.push({ kind: "code", text: text.slice(i + 1, end) });
+        i = end + 1;
+        continue;
+      }
+    }
+
+    // Markdown link: [label](url)
+    if (ch === "[") {
+      const labelEnd = text.indexOf("]", i + 1);
+      if (labelEnd > i + 1 && text[labelEnd + 1] === "(") {
+        let depth = 1;
+        let p = labelEnd + 2;
+        while (p < text.length && depth > 0) {
+          if (text[p] === "(") depth += 1;
+          else if (text[p] === ")") depth -= 1;
+          if (depth > 0) p += 1;
+        }
+        if (depth === 0) {
+          const url = text.slice(labelEnd + 2, p).trim();
+          const label = text.slice(i + 1, labelEnd);
+          if (url && !/\s/.test(url)) {
+            flushPlain();
+            segments.push({ kind: "link", label, url });
+            i = p + 1;
+            continue;
+          }
+        }
+      }
+    }
+
+    // Bold: **...**
+    if (ch === "*" && text[i + 1] === "*") {
+      const end = text.indexOf("**", i + 2);
+      if (end > i + 2) {
+        flushPlain();
+        segments.push({ kind: "bold", text: text.slice(i + 2, end) });
+        i = end + 2;
+        continue;
+      }
+    }
+
+    // Italic: *...*
+    if (ch === "*" && text[i + 1] !== " " && text[i + 1] !== undefined) {
+      const end = text.indexOf("*", i + 1);
+      if (end > i + 1 && text[end - 1] !== " ") {
+        flushPlain();
+        segments.push({ kind: "italic", text: text.slice(i + 1, end) });
+        i = end + 1;
+        continue;
+      }
+    }
+
+    plainBuf += ch;
+    i += 1;
+  }
+
+  flushPlain();
+  return segments;
+}
+
+/**
+ * Format a clickable OSC 8 terminal hyperlink (strips control chars from URL).
+ * In `--mono` mode returns pure 7-bit ASCII `label (url)` with zero escape sequences.
+ */
+export function formatOsc8Link(label: string, url: string, mono = false): string {
+  const safeUrl = url.replace(/[\x00-\x1f\x7f]/g, "");
+  if (mono) {
+    return `${monoSanitize(label)} (${monoSanitize(safeUrl)})`;
+  }
+  if (!safeUrl) return label;
+  return `\x1b]8;;${safeUrl}\x07${label}\x1b]8;;\x07`;
+}
 
 export type SyntaxTokenKind =
   | "plain"

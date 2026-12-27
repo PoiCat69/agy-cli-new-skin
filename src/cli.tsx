@@ -47,8 +47,9 @@ Options:
   --resume=<id>, -r <id>          Resume a saved AGY conversation by ID
   --continue, -c                  Continue most recent conversation
   --sound                         Enable opt-in terminal/OS attention notifications
-  --hide-thinking                 Hide agent thinking sequence (toggle with /thinking or Ctrl+O)
-  --show-thinking                 Show agent thinking sequence
+  --show-thinking                 Show agent thinking sequence (hidden by default)
+  --hide-thinking                 Hide agent thinking sequence (default; toggle with /thinking or Ctrl+O)
+  --no-mouse                      Disable terminal mouse tracking for native drag-selection
   --no-animations                 Disable shimmer & spinner animations (reduced motion)
   --no-acp                        Skip persistent ACP stdio and use stream-json fallback
   --sandbox                       Enable --sandbox badge & flag when calling agy
@@ -93,12 +94,13 @@ const showThinking = flags.has("--hide-thinking")
     ? true
     : saved.showThinking;
 const animations = flags.has("--no-animations") ? false : saved.animations;
+const mouseEnabled = flags.has("--no-mouse") ? false : saved.mouseEnabled;
 const isMini = flags.has("--mini");
 
 // Fullscreen alt-screen & SGR mouse buffer management (pemulihan idempoten saat exit / SIGINT)
 const useAltScreen = !isMini && process.stdout.isTTY;
 if (useAltScreen) {
-  process.stdout.write(`\x1b[?1049h\x1b[H${ENABLE_SGR_MOUSE}`);
+  process.stdout.write(`\x1b[?1049h\x1b[H${mouseEnabled ? ENABLE_SGR_MOUSE : ""}`);
 }
 
 let terminalRestored = false;
@@ -142,6 +144,7 @@ const instance = render(
     initialSidebar={saved.sidebar}
     initialDiffView={saved.diffView}
     initialShowThinking={showThinking}
+    initialMouseEnabled={mouseEnabled}
     initialSpinnerPreset={saved.spinnerPreset}
     resumeConversationId={resumeId}
     continueRecent={flags.has("--continue") || flags.has("-c")}

@@ -4,6 +4,7 @@
 
 import { execFile } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { splitModelIdAndEffort, stripModelEffortLabel } from "./agy-bridge.ts";
 
@@ -236,6 +237,109 @@ export async function fetchAgyMcpServers(): Promise<AgyMcpItem[]> {
 }
 
 const IGNORED_DIRS = new Set(["node_modules", ".git", "dist", "build", ".next", ".turbo", "coverage"]);
+
+/**
+ * Format tool targets/paths relative to `cwd`, normalizing `file:///` URIs and Windows slashes.
+ * Shortens paths under the user's home directory (outside `cwd`) to `~/...`.
+ */
+export function formatRelativeToolPath(text: string, cwd = process.cwd()): string {
+  if (!text) return text;
+  const normalize = (p: string) =>
+    p
+      .replace(/^file:\/\/\/+/i, "")
+      .replace(/\\/g, "/")
+      .replace(/^\/([A-Za-z]:\/)/, "$1")
+      .replace(/\/+$/, "");
+
+  const normCwd = normalize(cwd);
+  const normHome = normalize(os.homedir());
+  const isWin = process.platform === "win32" || /^[A-Za-z]:\//.test(normCwd);
+
+  const simplifySinglePath = (raw: string): string => {
+    const cleaned = normalize(raw);
+    if (!cleaned) return raw;
+    const compareCleaned = isWin ? cleaned.toLowerCase() : cleaned;
+    if (normCwd) {
+      const compareCwd = isWin ? normCwd.toLowerCase() : normCwd;
+      if (compareCleaned === compareCwd) return ".";
+      if (compareCleaned.startsWith(`${compareCwd}/`)) {
+        return cleaned.slice(normCwd.length + 1);
+      }
+    }
+    if (normHome) {
+      const compareHome = isWin ? normHome.toLowerCase() : normHome;
+      if (compareCleaned === compareHome) return "~";
+      if (compareCleaned.startsWith(`${compareHome}/`)) {
+        return `~/${cleaned.slice(normHome.length + 1)}`;
+      }
+    }
+    return raw;
+  };
+
+  // Replace file:/// URIs, Windows absolute paths, and POSIX absolute paths inside free text
+  let out = text.replace(/file:\/\/\/[^\s"'`]+/gi, (m) => simplifySinglePath(m));
+  if (normCwd) {
+    const cwdVariants = [normCwd, normCwd.replace(/\//g, "\\")];
+    for (const v of cwdVariants) {
+      const escaped = v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const re = new RegExp(`(?:/?)${escaped}([/\\\\][^\\s"'\`)]*)?`, isWin ? "gi" : "g");
+      out = out.replace(re, (_matched, rest: string | undefined) => {
+        if (!rest || rest === "/" || rest === "\\") return ".";
+        return rest.replace(/^[/\\]+/, "").replace(/\\/g, "/");
+      });
+    }
+  }
+  if (normHome) {
+    const homeVariants = [normHome, normHome.replace(/\//g, "\\")];
+    for (const v of homeVariants) {
+      const escaped = v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const re = new RegExp(`(?:/?)${escaped}(?=[/\\\\]|$|\\s)`, isWin ? "gi" : "g");
+      out = out.replace(re, "~");
+    }
+  }
+  return out;
+}
+
+/** Format elapsed tool duration compactly (e.g. `0.3s`, `1.2s`, `14s`, `1m 12s`). */
+export function formatElapsedDuration(ms: number): string {
+  const safeMs = Math.max(0, Number.isFinite(ms) ? ms : 0);
+  if (safeMs < 10_000) {
+    return `${(safeMs / 1000).toFixed(1)}s`;
+  }
+  const totalSec = Math.floor(safeMs / 1000);
+  if (totalSec < 60) {
+    return `${totalSec}s`;
+  }
+  const mins = Math.floor(totalSec / 60);
+  const remSec = totalSec % 60;
+  return remSec > 0 ? `${mins}m ${remSec}s` : `${mins}m`;
+}
+
+/** Preflight check for the `agy` CLI binary on PATH. */
+export function checkAgyBinaryAvailable(
+  command = "agy",
+): Promise<{ available: boolean; version?: string; error?: string }> {
+  return new Promise((resolve) => {
+    execFile(
+      command,
+      ["--version"],
+      { timeout: 4000, windowsHide: true },
+      (err, stdout) => {
+        if (err) {
+          resolve({
+            available: false,
+            error: (err as NodeJS.ErrnoException).code === "ENOENT"
+              ? `"${command}" was not found on PATH`
+              : err.message,
+          });
+          return;
+        }
+        const version = stdout.trim().split(/\r?\n/)[0]?.trim() || undefined;
+        resolve({ available: true, version });
+      },
+    );
+  });
+}
 
 /** Pindai file workspace untuk autocomplete `@file` (dibatasi `maxFiles` agar cepat) */
 export function scanWorkspaceFiles(rootDir: string, maxFiles = 200): string[] {

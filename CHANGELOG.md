@@ -1,0 +1,42 @@
+# Changelog
+
+All notable changes to **agyui** are documented in this file.
+
+## [1.0.0] - 2026-12-27
+
+### Added
+- **Multi-line Composer & Smart Input (`src/core/composer.ts`, `src/core/history.ts`)**:
+  - `Shift+Enter` / `Alt+Enter` / `Ctrl+J` inserts newlines and auto-grows up to 6 visible lines (`flexShrink={0}` keeps the composer from ever being compressed).
+  - Smart bracketed paste (`usePaste`): pastes `<= 3` lines expand inline; pastes `>= 4` lines collapse into an editable `[Pasted N lines]` chip (expanded verbatim on submit, including `$1`/`$$` sequences).
+  - Persistent prompt history (`Up`/`Down` arrows) saved to `~/.config/agyui/history.json` (capped at 100 entries with consecutive deduplication).
+  - Word-level editing shortcuts: `Ctrl+Left` / `Ctrl+Right`, `Ctrl+W` / `Ctrl+Backspace`, and `Ctrl+U` (clear current line).
+- **Editorial Balanced Transcript Readability**:
+  - Smart `DiffViewer`: auto-switches pure-add and pure-delete diffs (new/deleted files) to full-width `(auto-unified)` view; compact 20-line preview with expandable `… +N more lines (click or /expand)` footer and `/expand [all|collapse]`.
+  - Clickable **OSC 8** hyperlinks for Markdown `[label](url)` links (control-char safe, pure 7-bit ASCII fallback in `--mono`).
+  - Relative tool file paths (normalizing `file:///` URIs and Windows separators to POSIX relative paths) and live elapsed timers for active tool calls.
+  - Resumed session divider (`─── Resumed session: <title> ───`).
+- **Full Mouse Coverage, Scrollbar & Copy (`src/core/clipboard.ts`, `src/core/mouse.ts`)**:
+  - Mouse hover and click on PromptBox footer pills (`mode`, `model`, `effort`, `ctrl+p commands`), `PermissionDock` buttons, `AutocompletePopover` items, expandable diff footers, and collapsed thinking chips.
+  - 1-column vertical transcript scrollbar with click-to-jump and non-yanking sticky scroll during streaming (shows clickable `↓ New messages (-NL)` pill directly below the transcript viewport instead of yanking back to bottom).
+  - `/copy` and `/copy code` slash commands to copy the last assistant reply or last fenced code block to the OS clipboard.
+  - `/mouse [on|off]` slash command and `--no-mouse` CLI flag to toggle mouse tracking for native drag-selection.
+- **Session Reliability & Onboarding**:
+  - `/new` starts a fresh ACP session cleanly and clears transcript, modified files, context usage, and diff expansions.
+  - `/reconnect` manually reconnects persistent ACP stdio; unexpected drops automatically attempt a 1-time reconnect (resuming the previous session) before falling back to `stream-json`.
+  - Preflight check for `agy` on `PATH` with an actionable, dismissible onboarding banner if missing.
+- **Release Hygiene & CI**:
+  - Added MIT `LICENSE`, `CHANGELOG.md`, and cross-platform GitHub Actions CI (`.github/workflows/ci.yml` on `ubuntu-latest` and `windows-latest` with Node 24).
+
+### Changed
+- **Thinking sequence hidden by default**: `DEFAULT_CONFIG.showThinking` is now `false` (shows a compact clickable `▸ Thinking · Ctrl+O` chip; reveal full reasoning anytime via `Ctrl+O`, `/thinking`, or Sidebar click). Use `--show-thinking` to start expanded.
+- Toast notifications now offset below the preflight banner when visible so neither obscures the other.
+- ACP `clientInfo.version` bumped to `1.0.0`.
+
+## [0.1.0] - 2026-12-26
+
+### Added
+- Initial public release of `agyui`: OpenCode-style TUI for Antigravity CLI (`agy`) built with Node.js v24, Ink v8, React 19, and TypeScript.
+- Fullscreen Alt-Screen, Mini Split-Footer (`--mini`), and pure 7-bit ASCII Monochrome (`--mono`) modes.
+- Persistent `agy acp --stdio` transport with `stream-json` NDJSON fallback.
+- 35 built-in themes + custom JSON theme loader (`~/.config/agyui/themes/*.json`).
+- Rainbow half-block Antigravity logo, mouse-reactive Sidebar & ModalPicker, line-based scrolling, and npm packaging (`agyui`).

@@ -4,6 +4,7 @@ import {
   buildSplitDiffRows,
   clipCell,
   parseUnifiedDiff,
+  resolveEffectiveDiffMode,
   type DiffLine,
 } from "../core/diff-parser.ts";
 import { monoSanitize } from "../core/frontend-modes.ts";
@@ -17,6 +18,8 @@ export interface DiffViewerProps {
   theme: Record<string, any>;
   mono?: boolean;
   maxLines?: number;
+  expanded?: boolean;
+  hoveredExpand?: boolean;
 }
 
 function lineColors(kind: DiffLine["kind"] | undefined, theme: Record<string, any>) {
@@ -51,15 +54,58 @@ export function DiffViewer({
   mode,
   theme,
   mono = false,
-  maxLines = 40,
+  maxLines = 20,
+  expanded = false,
+  hoveredExpand = false,
 }: DiffViewerProps) {
   const safeWidth = Math.max(24, width);
   const parsed = parseUnifiedDiff(diffText, filePath);
+  const effectiveMode = resolveEffectiveDiffMode(parsed, mode);
+  const modeLabel =
+    effectiveMode !== mode ? "auto-unified" : effectiveMode;
   const headerPrefix = mono ? "<- Edit" : "\u2190 Edit";
-  const headerStats = `+${parsed.additions} -${parsed.deletions} (${mode})`;
+  const headerStats = `+${parsed.additions} -${parsed.deletions} (${modeLabel})`;
 
-  if (mode === "split" && safeWidth >= 56) {
-    const rows = buildSplitDiffRows(parsed).slice(0, maxLines);
+  const renderFooter = (totalRows: number) => {
+    const hiddenCount = expanded ? 0 : Math.max(0, totalRows - maxLines);
+    if (hiddenCount > 0) {
+      const label = mono
+        ? `... +${hiddenCount} more lines (click or /expand)`
+        : `\u2026 +${hiddenCount} more lines (click or /expand)`;
+      return (
+        <Text
+          color={mono ? undefined : hoveredExpand ? theme.hue.blue["400"] : theme.text.muted}
+          backgroundColor={mono ? undefined : theme.background.raised.base}
+          bold={hoveredExpand}
+          inverse={mono && hoveredExpand}
+          wrap="truncate-end"
+        >
+          {clipCell(label, safeWidth).padEnd(safeWidth, " ")}
+        </Text>
+      );
+    }
+    if (expanded && totalRows > maxLines) {
+      const label = mono
+        ? `^ Collapse diff (${totalRows} lines - click or /expand)`
+        : `\u25b4 Collapse diff (${totalRows} lines \u00b7 click or /expand)`;
+      return (
+        <Text
+          color={mono ? undefined : hoveredExpand ? theme.hue.blue["400"] : theme.text.muted}
+          backgroundColor={mono ? undefined : theme.background.raised.base}
+          bold={hoveredExpand}
+          inverse={mono && hoveredExpand}
+          wrap="truncate-end"
+        >
+          {clipCell(label, safeWidth).padEnd(safeWidth, " ")}
+        </Text>
+      );
+    }
+    return null;
+  };
+
+  if (effectiveMode === "split" && safeWidth >= 56) {
+    const allRows = buildSplitDiffRows(parsed);
+    const rows = expanded ? allRows : allRows.slice(0, maxLines);
     const half = Math.floor((safeWidth - 1) / 2);
     const rightHalf = safeWidth - half - 1;
     const sepChar = mono ? "|" : "\u2502";
@@ -107,12 +153,13 @@ export function DiffViewer({
             </Box>
           );
         })}
+        {renderFooter(allRows.length)}
       </Box>
     );
   }
 
-  // Unified diff mode (<= 120 col atau pane sempit)
-  const visibleLines = parsed.lines.slice(0, maxLines);
+  // Unified diff mode (<= 120 col, pane sempit, atau auto-unified untuk pure-add/pure-delete)
+  const visibleLines = expanded ? parsed.lines : parsed.lines.slice(0, maxLines);
   return (
     <Box flexDirection="column" width={safeWidth} marginY={0}>
       <Box flexDirection="row" justifyContent="space-between">
@@ -144,6 +191,7 @@ export function DiffViewer({
           </Text>
         );
       })}
+      {renderFooter(parsed.lines.length)}
     </Box>
   );
 }

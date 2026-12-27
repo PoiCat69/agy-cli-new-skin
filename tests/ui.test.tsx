@@ -1148,10 +1148,10 @@ test("UI regression: SGR mouse hover, click tabs, mode/model/sparkline reactivit
     // Ensure mouse escape sequences never leaked into prompt input
     assert.equal(io.getAll().includes("[<35"), false);
 
-    // Clicking `thinking` row (y=8, x=62) toggles visible -> hidden
+    // Clicking `thinking` row (y=8, x=62) toggles hidden (default) -> visible
     io.clear();
     io.stdin.write("\x1b[<0;62;8M");
-    await waitFor(() => io.getAll().includes("thinking: hidden"));
+    await waitFor(() => io.getAll().includes("thinking: visible"));
 
     // Hovering title (y=4) shows "sessions" hint
     io.clear();
@@ -1483,5 +1483,279 @@ test("UI regression: hide/show thinking sequence (/thinking & Ctrl+O) and clampe
     await waitFor(() => io.getAll().includes("BOTTOM_ANCHOR_MSG"));
   } finally {
     inst.unmount();
+  }
+});
+
+test("UI v1.0: multi-line composer, smart bracketed paste, persistent history & word shortcuts", async () => {
+  const histDir = fs.mkdtempSync(path.join(os.tmpdir(), "agyui-ui-hist-"));
+  const receivedPrompts: string[] = [];
+  const scriptedFallback = async (prompt: string, _opts: any, onEvent: any) => {
+    receivedPrompts.push(prompt);
+    onEvent({ type: "text_delta", text: `ACK:${prompt.split("\n").length}` });
+    onEvent({ type: "turn_done" });
+  };
+
+  const io = createInteractiveStreams(100, 26);
+  const inst = render(
+    <App
+      disableAcp
+      disableControlPlane
+      historyDir={histDir}
+      initialSidebar="hide"
+      initialAnimations={false}
+      fallbackStreamRunner={scriptedFallback}
+    />,
+    {
+      stdout: io.stdout as unknown as NodeJS.WriteStream,
+      stdin: io.stdin as unknown as NodeJS.ReadStream,
+      patchConsole: false,
+      exitOnCtrlC: false,
+    },
+  );
+  try {
+    await new Promise((r) => setTimeout(r, 40));
+
+    // 1. Multi-line via Ctrl+J (\n) and word editing (Ctrl+W / Ctrl+U)
+    io.clear();
+    io.stdin.write("hello world");
+    await new Promise((r) => setTimeout(r, 25));
+    io.stdin.write("\x17"); // Ctrl+W -> "hello "
+    await new Promise((r) => setTimeout(r, 25));
+    io.stdin.write("\n"); // Ctrl+J newline
+    await new Promise((r) => setTimeout(r, 25));
+    io.stdin.write("second line");
+    await waitFor(() => io.getAll().includes("second line"));
+    io.stdin.write("\x15"); // Ctrl+U clears second line
+    await new Promise((r) => setTimeout(r, 25));
+    io.stdin.write("kept");
+    await new Promise((r) => setTimeout(r, 25));
+    io.stdin.write("\r");
+    await waitFor(() => receivedPrompts.length === 1);
+    assert.equal(receivedPrompts[0], "hello \nkept");
+
+    // 2. Smart bracketed paste: <=3 lines inline, >=4 lines collapsed chip expanded on send
+    io.clear();
+    io.stdin.write("\x1b[200~a1\na2\x1b[201~");
+    await waitFor(() => io.getAll().includes("a1"));
+    io.stdin.write("\r");
+    await waitFor(() => receivedPrompts.length === 2);
+    assert.equal(receivedPrompts[1], "a1\na2");
+
+    io.clear();
+    io.stdin.write("\x1b[200~L1\nL2\nL3\nL4\nL5\x1b[201~");
+    await waitFor(() => io.getAll().includes("[Pasted 5 lines]"));
+    io.stdin.write("\r");
+    await waitFor(() => receivedPrompts.length === 3);
+    assert.equal(receivedPrompts[2], "L1\nL2\nL3\nL4\nL5");
+
+    // 3. Up arrow recalls persisted history
+    io.clear();
+    io.stdin.write("\x1b[A");
+    await waitFor(() => io.getAll().includes("L1"));
+  } finally {
+    inst.unmount();
+    fs.rmSync(histDir, { recursive: true, force: true });
+  }
+});
+
+test("UI v1.0: editorial readability (thinking chip default, auto-unified diff + /expand, OSC 8 links, relative tool path)", async () => {
+  const darkTheme = resolveNamedTheme("agy-opencode", "dark", "root");
+
+  // 1. DiffViewer auto-switches pure-add file to unified and truncates at 20 lines with +N more lines
+  const addLines = Array.from({ length: 28 }, (_, i) => `+const v${i} = ${i};`).join("\n");
+  const pureAddDiff = `--- /dev/null\n+++ b/newfile.ts\n@@ -0,0 +1,28 @@\n${addLines}\n`;
+  const compactDiffOut = stripAnsi(
+    renderToString(
+      <DiffViewer path="newfile.ts" diffText={pureAddDiff} width={100} mode="split" theme={darkTheme} />,
+      100,
+    ),
+  );
+  assert.equal(compactDiffOut.includes("(auto-unified)"), true);
+  assert.equal(compactDiffOut.includes("+9 more lines"), true);
+
+  const expandedDiffOut = stripAnsi(
+    renderToString(
+      <DiffViewer path="newfile.ts" diffText={pureAddDiff} width={100} mode="split" theme={darkTheme} expanded />,
+      100,
+    ),
+  );
+  assert.equal(expandedDiffOut.includes("Collapse diff"), true);
+  assert.equal(expandedDiffOut.includes("const v27 = 27;"), true);
+
+  // 2. MarkdownView renders OSC 8 hyperlinks (and plain ASCII in --mono)
+  const linkRaw = renderToString(
+    <MarkdownView content="Read [Spec](https://example.com/spec)" maxWidth={60} theme={darkTheme} />,
+    60,
+  );
+  assert.equal(linkRaw.includes("\x1b]8;;https://example.com/spec\x07Spec\x1b]8;;\x07"), true);
+
+  const linkMono = stripAnsi(
+    renderToString(
+      <MarkdownView content="Read [Spec](https://example.com/spec)" maxWidth={60} theme={darkTheme} mono />,
+      60,
+    ),
+  );
+  assert.equal(linkMono.includes("Spec (https://example.com/spec)"), true);
+  assert.equal(/[^\t\r\n\x20-\x7e]/.test(linkMono), false);
+
+  // 3. Thinking chip hidden by default in App, expands via Ctrl+O, relative tool paths, and /copy
+  const copied: string[] = [];
+  const cwdPath = path.join(process.cwd(), "src", "App.tsx");
+  const scriptedFallback = async (_prompt: string, _opts: any, onEvent: any) => {
+    onEvent({ type: "reasoning_delta", text: "HIDDEN_THOUGHT_V1" });
+    onEvent({ type: "tool_start", tool: "read_file", target: cwdPath });
+    onEvent({ type: "text_delta", text: "Here is code:\n```ts\nconst answer = 42;\n```" });
+    onEvent({ type: "turn_done" });
+  };
+  const io = createInteractiveStreams(100, 26);
+  const inst = render(
+    <App
+      disableAcp
+      disableControlPlane
+      initialSidebar="hide"
+      initialAnimations={false}
+      fallbackStreamRunner={scriptedFallback}
+      clipboardWriter={(txt) => {
+        copied.push(txt);
+        return { ok: true, method: "mock" };
+      }}
+    />,
+    {
+      stdout: io.stdout as unknown as NodeJS.WriteStream,
+      stdin: io.stdin as unknown as NodeJS.ReadStream,
+      patchConsole: false,
+      exitOnCtrlC: false,
+    },
+  );
+  try {
+    await new Promise((r) => setTimeout(r, 40));
+    io.clear();
+    await typeAndEnter(io.stdin, "demo");
+    await waitFor(() => io.getAll().includes("const answer = 42;"));
+    const out = stripAnsi(io.getAll());
+    assert.equal(out.includes("Thinking \u00b7 Ctrl+O"), true);
+    assert.equal(out.includes("HIDDEN_THOUGHT_V1"), false);
+    assert.equal(out.includes("src/App.tsx"), true);
+
+    io.clear();
+    io.stdin.write("\x0f"); // Ctrl+O
+    await waitFor(() => io.getAll().includes("HIDDEN_THOUGHT_V1"));
+
+    await typeAndEnter(io.stdin, "/copy code");
+    await waitFor(() => copied.length === 1);
+    assert.equal(copied[0], "const answer = 42;");
+
+    await typeAndEnter(io.stdin, "/copy");
+    await waitFor(() => copied.length === 2);
+    assert.equal(copied[1].includes("Here is code:"), true);
+  } finally {
+    inst.unmount();
+  }
+});
+
+test("UI v1.0: mouse footer/mouse toggle, sticky scroll, preflight banner, /new, /reconnect & auto-reconnect", async () => {
+  // 1. Preflight banner + sticky scroll + /mouse toggle + /new
+  const scriptedFallback = async (prompt: string, _opts: any, onEvent: any) => {
+    const lines = Array.from({ length: 24 }, (_, i) => `${prompt} row ${i + 1}`).join("\n\n");
+    onEvent({ type: "text_delta", text: lines });
+    onEvent({ type: "turn_done" });
+  };
+  const io = createInteractiveStreams(100, 22);
+  const inst = render(
+    <App
+      disableAcp
+      disableControlPlane
+      initialSidebar="hide"
+      initialAnimations={false}
+      fallbackStreamRunner={scriptedFallback}
+      preflightCheck={async () => ({ available: false, error: '"agy" not found' })}
+    />,
+    {
+      stdout: io.stdout as unknown as NodeJS.WriteStream,
+      stdin: io.stdin as unknown as NodeJS.ReadStream,
+      patchConsole: false,
+      exitOnCtrlC: false,
+    },
+  );
+  try {
+    await waitFor(() => io.getAll().includes("agy CLI not found on PATH"));
+
+    // Send turn 1 & scroll up so scrollbar + scrolled banner appear
+    await typeAndEnter(io.stdin, "TURN1");
+    await waitFor(() => io.getAll().includes("TURN1 row 24"));
+    await new Promise((r) => setTimeout(r, 50));
+    io.clear();
+    for (let i = 0; i < 4; i++) {
+      io.stdin.write("\x1b[5~");
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    await waitFor(() => io.getAll().includes("scrolled -"));
+
+    // Send /mouse off — disables tracking
+    io.clear();
+    await typeAndEnter(io.stdin, "/mouse off");
+    await waitFor(() => io.getAll().includes("Mouse tracking: OFF"));
+
+    // /new clears transcript cleanly
+    io.clear();
+    await typeAndEnter(io.stdin, "/new");
+    await waitFor(() => io.getAll().includes("Started new session"));
+  } finally {
+    inst.unmount();
+  }
+
+  // 2. Automatic 1-time ACP reconnect on unexpected drop
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agyui-reconn-"));
+  const counterFile = path.join(tmpDir, "count.txt");
+  const serverFile = path.join(tmpDir, "mock-acp.mjs");
+  fs.writeFileSync(
+    serverFile,
+    `
+import fs from "node:fs";
+import readline from "node:readline";
+const countPath = ${JSON.stringify(counterFile)};
+const n = (fs.existsSync(countPath) ? Number(fs.readFileSync(countPath, "utf8")) : 0) + 1;
+fs.writeFileSync(countPath, String(n), "utf8");
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { agentInfo: { name: "mock", version: "1.6.4" } } }) + "\\n");
+  } else if (msg.method === "session/new") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "sess-1" } }) + "\\n");
+    if (n === 1) {
+      setTimeout(() => process.exit(1), 60);
+    }
+  } else if (msg.method === "session/resume" || msg.method === "session/load") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: msg.params.sessionId } }) + "\\n");
+  } else if (msg.id !== undefined) {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }) + "\\n");
+  }
+});
+`,
+    "utf8",
+  );
+
+  const io2 = createInteractiveStreams(100, 22);
+  const inst2 = render(
+    <App
+      disableControlPlane
+      initialSidebar="hide"
+      initialAnimations={false}
+      acpClientOptions={{ command: process.execPath, args: [serverFile] }}
+    />,
+    {
+      stdout: io2.stdout as unknown as NodeJS.WriteStream,
+      stdin: io2.stdin as unknown as NodeJS.ReadStream,
+      patchConsole: false,
+      exitOnCtrlC: false,
+    },
+  );
+  try {
+    await waitFor(() => io2.getAll().includes("Reconnected"), 5000);
+    assert.equal(Number(fs.readFileSync(counterFile, "utf8")) >= 2, true);
+  } finally {
+    inst2.unmount();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

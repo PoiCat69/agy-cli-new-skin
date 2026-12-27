@@ -1,10 +1,24 @@
 import React from "react";
 import { Box, Text } from "ink";
-import { stripModelEffortLabel } from "../core/agy-bridge.ts";
-import { monoSanitize } from "../core/frontend-modes.ts";
+import {
+  computePromptFooterLayout,
+  computePromptLines,
+  type FooterSpan,
+  type PromptFooterLayout,
+  type PromptFooterTarget,
+  type PromptFooterTargetKind,
+} from "../core/composer.ts";
 import { getPromptHorizontalPadding, LAYOUT } from "../core/layout.ts";
 import { INK_PROMPT_BORDER_STYLE } from "../core/primitives.ts";
 import { Spinner } from "./Spinner.tsx";
+
+export {
+  computePromptFooterLayout,
+  type FooterSpan,
+  type PromptFooterLayout,
+  type PromptFooterTarget,
+  type PromptFooterTargetKind,
+};
 
 export interface PromptBoxProps {
   value: string;
@@ -25,19 +39,13 @@ export interface PromptBoxProps {
   animations?: boolean;
   mono?: boolean;
   showCursor?: boolean;
+  maxLines?: number;
   statusBadge?: string;
   statusBadgeColor?: string;
+  hoveredFooterTarget?: PromptFooterTarget | null;
   footerStatusSlot?: React.ReactNode;
   footerFileSlot?: React.ReactNode;
   footerExtraSlot?: React.ReactNode;
-}
-
-function fitText(text: string, maxWidth: number): string {
-  if (maxWidth <= 0) return "";
-  const chars = [...text];
-  if (chars.length <= maxWidth) return text;
-  if (maxWidth <= 3) return chars.slice(0, maxWidth).join("");
-  return `${chars.slice(0, maxWidth - 3).join("")}...`;
 }
 
 export function PromptBox({
@@ -59,42 +67,34 @@ export function PromptBox({
   animations = true,
   mono = false,
   showCursor = true,
+  maxLines = 6,
   statusBadge,
   statusBadgeColor,
+  hoveredFooterTarget = null,
   footerStatusSlot,
   footerFileSlot,
   footerExtraSlot,
 }: PromptBoxProps) {
   const effectiveWidth = Math.max(
     18,
-    Math.min(LAYOUT.HOME_PROMPT_MAX_WIDTH, containerWidth ?? terminalWidth - (terminalWidth < 44 ? 2 : 6)),
+    Math.min(
+      LAYOUT.HOME_PROMPT_MAX_WIDTH,
+      containerWidth ?? terminalWidth - (terminalWidth < 44 ? 2 : 6),
+    ),
   );
   const padX = getPromptHorizontalPadding(terminalWidth);
   const innerWidth = Math.max(8, effectiveWidth - 1 - padX * 2);
-  const sep = mono ? "-" : "\u00b7";
 
   const cursorGlyph = showCursor ? (mono ? "_" : "\u258f") : "";
-  const rawChars = [...value];
-  const rawCursor = Math.max(0, Math.min(rawChars.length, cursorPos ?? rawChars.length));
-  const beforeCursorRaw = rawChars.slice(0, rawCursor).join("");
-  const afterCursorRaw = rawChars.slice(rawCursor).join("");
-  const beforeChars = [...(mono ? monoSanitize(beforeCursorRaw) : beforeCursorRaw)];
-  const afterChars = [...(mono ? monoSanitize(afterCursorRaw) : afterCursorRaw)];
-  const safePlaceholder = mono ? monoSanitize(placeholder) : placeholder;
-  const clampedCursor = beforeChars.length;
-  const displayChars =
-    rawChars.length > 0
-      ? [...beforeChars, ...(cursorGlyph ? [cursorGlyph] : []), ...afterChars]
-      : [...safePlaceholder];
-  let visibleInput: string;
-  if (rawChars.length > 0 && displayChars.length > innerWidth) {
-    // Pastikan kursor selalu berada di dalam jendela tampilan innerWidth
-    const windowStart = Math.max(0, Math.min(clampedCursor - Math.floor(innerWidth / 2), displayChars.length - innerWidth));
-    visibleInput = displayChars.slice(windowStart, windowStart + innerWidth).join("");
-  } else {
-    visibleInput = fitText(displayChars.join(""), innerWidth);
-  }
-  const paddedInput = visibleInput.padEnd(innerWidth, " ");
+  const lines = computePromptLines({
+    value,
+    cursorPos,
+    innerWidth,
+    maxVisibleLines: maxLines,
+    cursorGlyph,
+    mono,
+    placeholder,
+  });
 
   const borderStyle = mono
     ? {
@@ -109,59 +109,96 @@ export function PromptBox({
       }
     : INK_PROMPT_BORDER_STYLE;
 
-  const capLeft = mono ? "+" : "\u2579";  // ╹
-  const capFill = mono ? "-" : "\u2580";  // ▀
+  const capLeft = mono ? "+" : "\u2579"; // ╹
+  const capFill = mono ? "-" : "\u2580"; // ▀
   const capWidth = Math.max(1, effectiveWidth - 1);
 
-  const safeModeLabel = mono ? monoSanitize(modeLabel) : modeLabel;
-  const trimmedEffort = effortLabel.trim();
-  const cleanModelLabel = trimmedEffort ? stripModelEffortLabel(modelLabel) : modelLabel;
-  const safeModelLabel = mono ? monoSanitize(cleanModelLabel) : cleanModelLabel;
-  const safeEffortLabel = mono ? monoSanitize(trimmedEffort) : trimmedEffort;
-  const safeStatusBadge = statusBadge ? (mono ? monoSanitize(statusBadge) : statusBadge) : undefined;
+  const footer = computePromptFooterLayout({
+    effectiveWidth,
+    modeLabel,
+    modelLabel,
+    effortLabel,
+    statusBadge,
+    isBusy,
+    animations,
+    mono,
+  });
 
-  const effortPart = safeEffortLabel ? ` ${sep} ${safeEffortLabel}` : "";
-  const modelPart = ` ${sep} ${safeModelLabel}`;
-  const metaText = `${modelPart}${effortPart}`;
-  const badgeText = safeStatusBadge ? ` [${safeStatusBadge}]` : "";
-  const rightHint = `tab mode ${sep} ctrl+p commands`;
-  const footerBudget = Math.max(8, effectiveWidth - 1);
-  const spinnerVisualWidth = isBusy && !animations ? (mono ? 5 : 3) : 1;
-  const fittedMode = fitText(safeModeLabel, Math.max(1, footerBudget - spinnerVisualWidth - 1));
-  const modeLen = [...fittedMode].length;
-  const metaLen = [...metaText].length;
-  const badgeLen = [...badgeText].length;
-  const rightHintLen = [...rightHint].length;
-  const fullLeftWidth = spinnerVisualWidth + 1 + modeLen + metaLen + badgeLen;
-  const showRightHint = fullLeftWidth + 2 + rightHintLen <= footerBudget;
-  const footerGap = showRightHint ? Math.max(1, footerBudget - fullLeftWidth - rightHintLen) : 0;
+  const modeHovered = hoveredFooterTarget?.kind === "mode";
+  const modelHovered = hoveredFooterTarget?.kind === "model";
+  const effortHovered = hoveredFooterTarget?.kind === "effort";
+  const commandsHovered = hoveredFooterTarget?.kind === "commands";
 
-  let fittedMeta: string;
-  let fittedBadge: string;
-  if (showRightHint) {
-    fittedMeta = metaText;
-    fittedBadge = badgeText;
-  } else {
-    const remaining = Math.max(0, footerBudget - spinnerVisualWidth - 1 - modeLen);
-    fittedBadge = badgeLen > 0 ? fitText(badgeText, remaining) : "";
-    const metaBudget = Math.max(0, remaining - [...fittedBadge].length);
-    const effortLen = [...effortPart].length;
-    if (metaBudget < 4) {
-      fittedMeta = "";
-    } else if (metaLen <= metaBudget) {
-      fittedMeta = metaText;
-    } else if (effortLen > 0 && metaBudget >= effortLen) {
-      // Shorten the model name first so the thinking effort stays visible & synced with Sidebar
-      const modelBudget = metaBudget - effortLen;
-      const maxModelChars = modelBudget - 3; // account for " · "
-      fittedMeta =
-        maxModelChars >= 1
-          ? ` ${sep} ${fitText(safeModelLabel, maxModelChars)}${effortPart}`
-          : effortPart;
-    } else {
-      fittedMeta = fitText(metaText, metaBudget);
+  const renderMeta = () => {
+    if (!footer.fittedMeta) return null;
+    // Preserve single-Text ANSI emission when neither model nor effort is hovered
+    if (!modelHovered && !effortHovered) {
+      return <Text color={mono ? undefined : mutedColor}>{footer.fittedMeta}</Text>;
     }
-  }
+    if (!footer.metaModelText && !footer.metaEffortText) {
+      return <Text color={mono ? undefined : mutedColor}>{footer.fittedMeta}</Text>;
+    }
+    const sepStr = ` ${footer.sep} `;
+    return (
+      <>
+        {footer.metaModelText ? (
+          <>
+            {footer.metaHasSepBeforeModel ? (
+              <Text color={mono ? undefined : mutedColor}>{sepStr}</Text>
+            ) : null}
+            <Text
+              color={mono ? undefined : modelHovered ? accentColor : mutedColor}
+              bold={modelHovered}
+              inverse={mono && modelHovered}
+            >
+              {footer.metaModelText}
+            </Text>
+          </>
+        ) : null}
+        {footer.metaEffortText ? (
+          <>
+            {footer.metaHasSepBeforeEffort ? (
+              <Text color={mono ? undefined : mutedColor}>{sepStr}</Text>
+            ) : null}
+            <Text
+              color={mono ? undefined : effortHovered ? accentColor : mutedColor}
+              bold={effortHovered}
+              inverse={mono && effortHovered}
+            >
+              {footer.metaEffortText}
+            </Text>
+          </>
+        ) : null}
+      </>
+    );
+  };
+
+  const renderRightHint = () => {
+    if (!footer.showRightHint) return null;
+    if (!commandsHovered) {
+      return <Text color={mono ? undefined : mutedColor}>{footer.rightHint}</Text>;
+    }
+    const cmdLabel = "ctrl+p commands";
+    const idx = footer.rightHint.indexOf(cmdLabel);
+    if (idx < 0) {
+      return <Text color={mono ? undefined : mutedColor}>{footer.rightHint}</Text>;
+    }
+    const prefix = footer.rightHint.slice(0, idx);
+    const suffix = footer.rightHint.slice(idx + cmdLabel.length);
+    return (
+      <>
+        {prefix ? <Text color={mono ? undefined : mutedColor}>{prefix}</Text> : null}
+        <Text
+          color={mono ? undefined : accentColor}
+          bold
+          inverse={mono}
+        >
+          {cmdLabel}
+        </Text>
+        {suffix ? <Text color={mono ? undefined : mutedColor}>{suffix}</Text> : null}
+      </>
+    );
+  };
 
   return (
     <Box width={effectiveWidth} flexDirection="column">
@@ -180,13 +217,16 @@ export function PromptBox({
         paddingTop={1}
         flexDirection="column"
       >
-        <Text
-          color={mono ? undefined : value.length > 0 ? textColor : mutedColor}
-          backgroundColor={mono ? undefined : surfaceColor}
-          wrap="truncate-end"
-        >
-          {paddedInput}
-        </Text>
+        {lines.rows.map((row, idx) => (
+          <Text
+            key={idx}
+            color={mono ? undefined : lines.isPlaceholder ? mutedColor : textColor}
+            backgroundColor={mono ? undefined : surfaceColor}
+            wrap="truncate-end"
+          >
+            {row}
+          </Text>
+        ))}
       </Box>
 
       {/* Half-block optical bottom padding (0.5 baris): ╹ (accent) + ▀ (fg: surface, bg: canvas) */}
@@ -209,21 +249,25 @@ export function PromptBox({
           animations={animations}
           mono={mono}
         />
-        <Text color={mono ? undefined : textColor} bold={!mono}>
-          {` ${fittedMode}`}
+        <Text
+          color={mono ? undefined : modeHovered ? accentColor : textColor}
+          bold={!mono || modeHovered}
+          inverse={mono && modeHovered}
+        >
+          {` ${footer.fittedMode}`}
         </Text>
-        {fittedMeta ? (
-          <Text color={mono ? undefined : mutedColor}>{fittedMeta}</Text>
-        ) : null}
-        {fittedBadge ? (
-          <Text color={mono ? undefined : statusBadgeColor ?? mutedColor}>{fittedBadge}</Text>
+        {renderMeta()}
+        {footer.fittedBadge ? (
+          <Text color={mono ? undefined : statusBadgeColor ?? mutedColor}>
+            {footer.fittedBadge}
+          </Text>
         ) : null}
         {footerStatusSlot}
         {footerFileSlot}
-        {showRightHint ? (
+        {footer.showRightHint ? (
           <>
-            <Text>{" ".repeat(footerGap)}</Text>
-            <Text color={mono ? undefined : mutedColor}>{rightHint}</Text>
+            <Text>{" ".repeat(footer.footerGap)}</Text>
+            {renderRightHint()}
           </>
         ) : null}
       </Box>

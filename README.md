@@ -2,32 +2,38 @@
 
 OpenCode-style terminal UI for **Antigravity CLI (`agy`)**, built with **Node.js v24**, **Ink v8**, React 19, and TypeScript.
 
-Features Fullscreen Alt-Screen, Mini Split-Footer (native scrollback), Mono pure-ASCII mode, persistent `agy acp --stdio` integration (with `stream-json` fallback), 35 built-in themes + custom JSON themes, rainbow pixel-art Antigravity logo, mouse-reactive Sidebar & ModalPicker, hide/show thinking sequence, and line-based viewport scrolling.
+Features Fullscreen Alt-Screen, Mini Split-Footer (native scrollback), Mono pure-ASCII mode, persistent `agy acp --stdio` integration (with automatic 1-time reconnect & `stream-json` fallback), 35 built-in themes + custom JSON themes, multi-line composer with smart bracketed paste & persistent history, smart auto-unified & expandable diffs, OSC 8 clickable Markdown links, full mouse interactivity with a transcript scrollbar & non-yanking sticky scroll, and editorial-balanced thinking visibility (`Ctrl+O`).
 
 ## Prerequisites
 
 - **Node.js** `>= 24.0.0` (verify with `node -v`)
 - **npm** (comes bundled with Node.js)
-- **Antigravity CLI (`agy`)** installed and available on your `PATH`
+- **Antigravity CLI (`agy`)** installed and available on your `PATH` *(shows an actionable banner if missing)*
 
 ## Installation via npm (Recommended)
 
-Install `agyui` globally directly from GitHub:
+Install `agyui` globally:
 
 ```bash
-npm install -g github:PoiCat69/agy-cli-new-skin
+npm i -g agyui
 ```
 
-Install a specific version/tag (e.g., **Demo 1**):
+Or install locally in a project and run with `npx agyui`:
 
 ```bash
-npm install -g github:PoiCat69/agy-cli-new-skin#demo-1
+npm i agyui
 ```
 
 Or run it once without installing globally:
 
 ```bash
-npx github:PoiCat69/agy-cli-new-skin
+npx agyui
+```
+
+Install directly from GitHub:
+
+```bash
+npm i -g github:PoiCat69/agy-cli-new-skin
 ```
 
 ## Installation from Source (Development)
@@ -56,8 +62,11 @@ agyui --mono
 # Light mode with a built-in theme
 agyui --theme=tokyonight --light
 
-# Start with agent thinking sequence hidden
-agyui --hide-thinking
+# Show agent thinking sequence expanded (hidden by default)
+agyui --show-thinking
+
+# Disable mouse tracking for effortless native drag-selection
+agyui --no-mouse
 
 # Show all CLI flags
 agyui --help
@@ -70,33 +79,52 @@ npm run preview
 
 | Shortcut | Action |
 | --- | --- |
+| `Shift+Enter` / `Alt+Enter` / `Ctrl+J` | Insert newline in multi-line composer (auto-grows up to 6 lines) |
+| `Up` / `Down` | Move across composer lines, or recall persistent prompt history |
+| `Ctrl+Left` / `Ctrl+Right` | Jump backward / forward by word |
+| `Ctrl+W` / `Ctrl+Backspace` | Delete previous word |
+| `Ctrl+U` | Clear current composer line up to cursor |
 | `Ctrl+P` | Open Command Palette |
-| `Ctrl+O` | Toggle agent thinking sequence visibility |
+| `Ctrl+O` | Toggle agent thinking sequence (`▸ Thinking · Ctrl+O`) |
 | `Ctrl+B` | Toggle right Sidebar |
 | `Ctrl+]` | Cycle right pane (`info` / `agents` / `shell`) |
 | `Ctrl+T` | Open & focus integrated shell runner |
 | `Tab` | Cycle mode (`auto` / `plan` / `accept-edits`) or accept autocomplete |
-| `PgUp` / `PgDn` | Scroll conversation transcript (or mouse wheel) |
+| `PgUp` / `PgDn` | Scroll conversation transcript (or mouse wheel / scrollbar click) |
 | `Esc` | Close modal/dock or cancel active turn |
 | `Ctrl+C` | Cancel active turn (press again to quit) |
 
-In **Fullscreen mode**, the Sidebar and ModalPicker support mouse hover, click, and wheel scrolling (tabs, `mode`/`effort`/`diff`, `model`, `thinking`, quota refresh, sparkline readout, MCP details, modified file `@` attach, and session resume).
+## Smart Paste & Mouse Interactivity
+
+- **Smart Bracketed Paste**: Pasting `<= 3` lines inserts inline; pasting `>= 4` lines collapses into an editable `[Pasted N lines]` chip that expands verbatim when sent.
+- **Full Mouse Coverage (Fullscreen mode)**: Hover and click the Sidebar, ModalPicker, PromptBox footer pills (`mode`, `model`, `effort`, `ctrl+p commands`), `PermissionDock` buttons, `AutocompletePopover` items, expandable diff footers, collapsed thinking chips, the 1-column transcript scrollbar, and the `↓ New messages` jump-to-bottom pill. Run `/mouse off` (or `--no-mouse`) anytime for native terminal drag-selection.
 
 ## Slash Commands
 
-`/model`, `/effort`, `/theme`, `/dark`, `/light`, `/mode`, `/sessions` (`/resume`), `/pane`, `/shell`, `/diff`, `/thinking` (`/think`), `/sound`, `/animations`, `/mini`, `/mono`, `/clear`, `/help`, `/exit`.
+`/new`, `/reconnect`, `/model`, `/effort`, `/theme`, `/dark`, `/light`, `/mode`, `/sessions` (`/resume`), `/copy` (`/copy code`), `/expand` (`all` | `collapse`), `/pane`, `/shell`, `/diff`, `/thinking` (`/think`), `/mouse` (`on` | `off`), `/sound`, `/animations`, `/mini`, `/mono`, `/clear`, `/help`, `/exit`.
 
-## Configuration & Custom Themes
+## Configuration, History & Custom Themes
 
 - Config file: `~/.config/agyui/config.json` (automatically reads legacy `~/.config/agy-tui/config.json` if present)
+- Prompt history: `~/.config/agyui/history.json` (capped at 100 entries)
 - Custom JSON themes: `~/.config/agyui/themes/*.json`
+
+## Development & Verification
+
+```bash
+npm run typecheck
+npm test
+npm run preview:static
+```
+
+See [CHANGELOG.md](CHANGELOG.md) for release notes and [LICENSE](LICENSE) for license details (MIT).
 
 ## Update & Uninstall
 
-Update to the latest version from GitHub:
+Update to the latest version:
 
 ```bash
-npm install -g github:PoiCat69/agy-cli-new-skin
+npm i -g agyui@latest
 ```
 
 Uninstall globally:

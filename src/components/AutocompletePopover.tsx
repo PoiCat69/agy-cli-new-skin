@@ -7,6 +7,7 @@ import { LAYOUT } from "../core/layout.ts";
 export interface AutocompletePopoverProps {
   state: AutocompleteState;
   selectedIndex: number;
+  hoveredIndex?: number | null;
   maxWidth?: number;
   accentColor: string;
   surfaceBg: string;
@@ -19,6 +20,7 @@ export interface AutocompletePopoverProps {
 export function AutocompletePopover({
   state,
   selectedIndex,
+  hoveredIndex = null,
   maxWidth = LAYOUT.POPOVER_WIDTH,
   accentColor,
   surfaceBg,
@@ -47,7 +49,8 @@ export function AutocompletePopover({
         <Text color={mono ? undefined : textMuted}>tab/enter</Text>
       </Box>
       {state.items.map((item, idx) => {
-        const active = idx === selectedIndex;
+        const isHovered = hoveredIndex === idx;
+        const active = idx === selectedIndex || isHovered;
         const label = mono ? monoSanitize(item.label) : item.label;
         const desc = item.description ? (mono ? monoSanitize(item.description) : item.description) : "";
         return (

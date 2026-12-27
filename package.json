@@ -1,20 +1,40 @@
 {
   "name": "agyui",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "type": "module",
   "description": "AGY CLI OpenCode-style TUI built with Node.js (v24) + Ink (React + TypeScript)",
-  "repository": "github:PoiCat69/agy-cli-new-skin",
+  "license": "MIT",
+  "author": "Farrel-Erickho",
+  "keywords": [
+    "agy",
+    "antigravity",
+    "cli",
+    "tui",
+    "ink",
+    "terminal",
+    "opencode"
+  ],
+  "homepage": "https://github.com/PoiCat69/agy-cli-new-skin#readme",
+  "bugs": {
+    "url": "https://github.com/PoiCat69/agy-cli-new-skin/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/PoiCat69/agy-cli-new-skin.git"
+  },
   "files": [
     "bin",
     "src",
     "preview.mjs",
-    "README.md"
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
   ],
   "engines": {
     "node": ">=24.0.0"
   },
   "bin": {
-    "agyui": "./bin/agyui.mjs"
+    "agyui": "bin/agyui.mjs"
   },
   "scripts": {
     "start": "tsx src/cli.tsx",

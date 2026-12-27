@@ -24,6 +24,7 @@ export interface AgyTuiConfig {
   sidebar: "auto" | "show" | "hide";
   diffView: "auto" | DiffViewMode;
   showThinking: boolean;
+  mouseEnabled: boolean;
 }
 
 export const DEFAULT_CONFIG: AgyTuiConfig = {
@@ -38,7 +39,8 @@ export const DEFAULT_CONFIG: AgyTuiConfig = {
   soundVolume: 0.7,
   sidebar: "auto",
   diffView: "auto",
-  showThinking: true,
+  showThinking: false, // Editorial balanced: hidden by default, toggle with Ctrl+O or /thinking
+  mouseEnabled: true,
 };
 
 const VALID_MODES = new Set<AgyMode>(["auto", "plan", "accept-edits"]);
@@ -97,6 +99,7 @@ function sanitizeConfig(raw: unknown): AgyTuiConfig {
       ? (obj.diffView as AgyTuiConfig["diffView"])
       : DEFAULT_CONFIG.diffView,
     showThinking: typeof obj.showThinking === "boolean" ? obj.showThinking : DEFAULT_CONFIG.showThinking,
+    mouseEnabled: typeof obj.mouseEnabled === "boolean" ? obj.mouseEnabled : DEFAULT_CONFIG.mouseEnabled,
   };
 }
 

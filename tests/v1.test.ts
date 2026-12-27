@@ -19,6 +19,8 @@ import {
   type AcpEvent,
 } from "../src/core/acp-client.ts";
 import {
+  formatElapsedDuration,
+  formatRelativeToolPath,
   normalizeBaseModels,
   parseAgyConversationsOutput,
   parseAgyMcpOutput,
@@ -32,6 +34,22 @@ import {
   computeAutocomplete,
 } from "../src/core/autocomplete.ts";
 import {
+  extractLastAssistantText,
+  extractLastCodeBlock,
+} from "../src/core/clipboard.ts";
+import {
+  clearCurrentLine,
+  computePromptFooterLayout,
+  computePromptLines,
+  deleteBackwardChar,
+  deleteWordBackward,
+  expandPasteBlocks,
+  moveCursorVertical,
+  moveWordLeft,
+  moveWordRight,
+  processPastedText,
+} from "../src/core/composer.ts";
+import {
   DEFAULT_CONFIG,
   loadConfig,
   saveConfig,
@@ -40,7 +58,24 @@ import {
   buildSplitDiffRows,
   clipCell,
   parseUnifiedDiff,
+  resolveEffectiveDiffMode,
 } from "../src/core/diff-parser.ts";
+import {
+  appendPromptHistory,
+  loadPromptHistory,
+  MAX_PROMPT_HISTORY,
+} from "../src/core/history.ts";
+import { computeScrollbarMetrics } from "../src/core/layout.ts";
+import {
+  formatOsc8Link,
+  parseInlineMarkdown,
+} from "../src/core/markdown-parser.ts";
+import {
+  hitTestAutocomplete,
+  hitTestPermissionDock,
+  hitTestPromptFooter,
+  hitTestTranscriptScrollbar,
+} from "../src/core/mouse.ts";
 import {
   formatGridTable,
   parseMarkdown,
@@ -929,13 +964,161 @@ test("primitives: LOGO_AGY_PIXEL_MARK builds 5x12 half-block rainbow rows", () =
   assert.deepEqual(rows[0][5], { char: "\u2580", fg: "#f2922e", bg: "#f6912e" });
   assert.deepEqual(rows[4][0], { char: "\u2584", fg: "#67b9f4" });
 
-  // Persistent showThinking defaults to true and round-trips false cleanly
+  // Persistent showThinking defaults to false (Editorial Balanced) and round-trips true cleanly
+  // Persistent mouseEnabled defaults to true and round-trips false cleanly
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-thinking-"));
   try {
-    assert.equal(DEFAULT_CONFIG.showThinking, true);
-    saveConfig({ showThinking: false }, tmpDir);
-    assert.equal(loadConfig(tmpDir).showThinking, false);
+    assert.equal(DEFAULT_CONFIG.showThinking, false);
+    assert.equal(DEFAULT_CONFIG.mouseEnabled, true);
+    saveConfig({ showThinking: true, mouseEnabled: false }, tmpDir);
+    const loaded = loadConfig(tmpDir);
+    assert.equal(loaded.showThinking, true);
+    assert.equal(loaded.mouseEnabled, false);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("composer: multi-line wrapping, smart paste blocks, word editing & vertical movement", () => {
+  // 1. Smart paste: <=3 inline, >=4 collapsed chip with duplicate suffix
+  const small = processPastedText("line1\r\nline2\r\nline3", []);
+  assert.equal(small.block, null);
+  assert.equal(small.insertText, "line1\nline2\nline3");
+
+  const big1 = processPastedText("a\nb\nc\nd\n$1 $$", []);
+  assert.ok(big1.block);
+  assert.equal(big1.insertText, "[Pasted 5 lines]");
+  const big2 = processPastedText("w\nx\ny\nz\n!", [big1.block!]);
+  assert.ok(big2.block);
+  assert.equal(big2.insertText, "[Pasted 5 lines #2]");
+
+  // Expand safely preserves `$1` and `$$`
+  const expanded = expandPasteBlocks(`Before ${big1.insertText} & ${big2.insertText}`, [
+    big1.block!,
+    big2.block!,
+  ]);
+  assert.equal(expanded, "Before a\nb\nc\nd\n$1 $$ & w\nx\ny\nz\n!");
+
+  // Atomic chip deletion on backspace at closing bracket
+  const afterDel = deleteBackwardChar(`hi ${big1.insertText}`, 3 + big1.insertText.length, [big1.block!]);
+  assert.equal(afterDel.value, "hi ");
+  assert.equal(afterDel.cursor, 3);
+
+  // Word navigation & editing
+  assert.equal(moveWordLeft("hello   world", 13), 8);
+  assert.equal(moveWordRight("hello   world", 0), 5);
+  assert.deepEqual(deleteWordBackward("alpha beta gamma", 16), { value: "alpha beta ", cursor: 11 });
+  assert.deepEqual(clearCurrentLine("line1\nline2 text", 16), { value: "line1\n", cursor: 6 });
+
+  // Vertical cursor movement returns null at top/bottom bounds
+  assert.equal(moveCursorVertical("abc\ndefgh", 2, -1), null);
+  assert.equal(moveCursorVertical("abc\ndefgh", 2, 1), 6);
+  assert.equal(moveCursorVertical("abc\ndefgh", 8, 1), null);
+  assert.equal(moveCursorVertical("abc\ndefgh", 8, -1), 3);
+
+  // Wrapping & 6-line cap keep cursor visible with exact innerWidth
+  const wrapped = computePromptLines({
+    value: "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8",
+    cursorPos: 23,
+    innerWidth: 10,
+    maxVisibleLines: 6,
+    cursorGlyph: "_",
+    mono: true,
+  });
+  assert.equal(wrapped.rows.length, 6);
+  assert.equal(wrapped.hiddenAbove, 2);
+  assert.equal(wrapped.rows[5].trim(), "l8_");
+  for (const r of wrapped.rows) assert.equal(r.length, 10);
+});
+
+test("history: persistent load/append, consecutive dedup, 100-entry cap & corrupt recovery", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agyui-hist-"));
+  try {
+    assert.deepEqual(loadPromptHistory(tmpDir), []);
+    let hist = appendPromptHistory("first", [], tmpDir);
+    hist = appendPromptHistory("first", hist, tmpDir); // dedup consecutive
+    assert.deepEqual(hist, ["first"]);
+    for (let i = 0; i < MAX_PROMPT_HISTORY + 15; i++) {
+      hist = appendPromptHistory(`item-${i}`, hist, tmpDir);
+    }
+    assert.equal(hist.length, MAX_PROMPT_HISTORY);
+    const reloaded = loadPromptHistory(tmpDir);
+    assert.equal(reloaded.length, MAX_PROMPT_HISTORY);
+    assert.equal(reloaded[reloaded.length - 1], `item-${MAX_PROMPT_HISTORY + 14}`);
+
+    // Corrupt file recovers safely to []
+    fs.writeFileSync(path.join(tmpDir, "history.json"), "{not-valid-json", "utf8");
+    assert.deepEqual(loadPromptHistory(tmpDir), []);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("readability: auto-unified diff, inline markdown links/OSC 8, relative tool paths & clipboard extractors", () => {
+  const pureAdd = parseUnifiedDiff("--- /dev/null\n+++ b/new.ts\n@@ -0,0 +1,2 @@\n+const a = 1;\n+const b = 2;\n");
+  assert.equal(resolveEffectiveDiffMode(pureAdd, "split"), "unified");
+  const pureDel = parseUnifiedDiff("--- a/old.ts\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-const a = 1;\n");
+  assert.equal(resolveEffectiveDiffMode(pureDel, "split"), "unified");
+  const mixed = parseUnifiedDiff("--- a/m.ts\n+++ b/m.ts\n@@ -1,1 +1,1 @@\n-const a = 1;\n+const a = 2;\n");
+  assert.equal(resolveEffectiveDiffMode(mixed, "split"), "split");
+
+  const segs = parseInlineMarkdown("See [Docs (v1)](https://example.com/a_(b)) and `code` **bold** *em*");
+  assert.deepEqual(segs.map((s) => s.kind), ["text", "link", "text", "code", "text", "bold", "text", "italic"]);
+  const linkSeg = segs[1] as Extract<typeof segs[number], { kind: "link" }>;
+  assert.equal(linkSeg.label, "Docs (v1)");
+  assert.equal(linkSeg.url, "https://example.com/a_(b)");
+  assert.equal(formatOsc8Link("Docs", "https://example.com\x07evil", false), "\x1b]8;;https://example.comevil\x07Docs\x1b]8;;\x07");
+  assert.equal(formatOsc8Link("Docs", "https://example.com", true), "Docs (https://example.com)");
+
+  assert.equal(
+    formatRelativeToolPath("Read /C:/proj/src/App.tsx", "C:\\proj"),
+    "Read src/App.tsx",
+  );
+  assert.equal(formatElapsedDuration(450), "0.5s");
+  assert.equal(formatElapsedDuration(14_200), "14s");
+  assert.equal(formatElapsedDuration(72_000), "1m 12s");
+
+  const msgs = [
+    { role: "assistant", text: "First reply\n```ts\nconst x = 1;\n```" },
+    { role: "user", text: "follow up" },
+    { role: "assistant", text: "Second reply\n```py\nprint(42)\n```" },
+  ];
+  assert.equal(extractLastAssistantText(msgs), msgs[2].text);
+  assert.deepEqual(extractLastCodeBlock(msgs), { lang: "py", code: "print(42)", lineCount: 1 });
+});
+
+test("layout & mouse: scrollbar metrics, PromptFooter, PermissionDock, Autocomplete & scrollbar hit-tests", () => {
+  const hiddenBar = computeScrollbarMetrics(10, 20, 0);
+  assert.equal(hiddenBar.visible, false);
+  const topBar = computeScrollbarMetrics(100, 10, 0);
+  assert.equal(topBar.visible, true);
+  assert.equal(topBar.thumbStart, 0);
+  const bottomBar = computeScrollbarMetrics(100, 10, 90);
+  assert.equal(bottomBar.thumbStart, bottomBar.trackHeight - bottomBar.thumbSize);
+
+  assert.equal(hitTestTranscriptScrollbar(0, 10, 50), 50);
+  assert.equal(hitTestTranscriptScrollbar(9, 10, 50), 0);
+
+  const footer = computePromptFooterLayout({
+    effectiveWidth: 75,
+    modeLabel: "auto",
+    modelLabel: "Gemini Neon",
+    effortLabel: "high",
+    animations: false,
+  });
+  assert.deepEqual(hitTestPromptFooter(footer.mode.start, footer), { kind: "mode" });
+  assert.deepEqual(hitTestPromptFooter(footer.model!.start, footer), { kind: "model" });
+  assert.deepEqual(hitTestPromptFooter(footer.effort!.start, footer), { kind: "effort" });
+  assert.deepEqual(hitTestPromptFooter(footer.commands!.start, footer), { kind: "commands" });
+
+  assert.equal(
+    hitTestPermissionDock(5, 4, {
+      width: 60,
+      options: [{ name: "Allow once" }, { name: "Reject" }],
+      hasSummary: false,
+    }),
+    0,
+  );
+  assert.equal(hitTestAutocomplete(4, 2, { width: 42, itemCount: 5 }), 0);
+  assert.equal(hitTestAutocomplete(4, 4, { width: 42, itemCount: 5 }), 2);
 });
