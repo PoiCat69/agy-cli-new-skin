@@ -46,27 +46,48 @@ import {
 import {
   applyAutocompleteItem,
   computeAutocomplete,
+  type SlashArgProviderMap,
   type SlashCommandEntry,
 } from "./core/autocomplete.ts";
 import {
   copyToClipboard,
+  extractAllCodeBlocks,
+  extractCodeBlockByIndex,
   extractLastAssistantText,
   extractLastCodeBlock,
   type ClipboardResult,
 } from "./core/clipboard.ts";
 import {
   clearCurrentLine,
+  createUndoStack,
   deleteBackwardChar,
   deleteWordBackward,
   expandPasteBlocks,
+  expandSinglePasteBlock,
+  findPasteBlockAtCursor,
+  findPasteBlockAtVisualPos,
   insertTextAtCursor,
   moveCursorVertical,
   moveWordLeft,
   moveWordRight,
+  openInExternalEditor,
   processPastedText,
+  pushUndoSnapshot,
+  redoComposer,
+  undoComposer,
+  type ComposerUndoStack,
+  type ExternalEditorResult,
   type PasteBlock,
 } from "./core/composer.ts";
 import { DEFAULT_CONFIG, saveConfig, type AgyTuiConfig } from "./core/config.ts";
+import {
+  checkForUpdateCached,
+  fetchGitFileDiff,
+  fetchGitStatus,
+  formatDoctorReport,
+  type GitStatusInfo,
+  type UpdateCheckResult,
+} from "./core/diagnostics.ts";
 import { parseUnifiedDiff } from "./core/diff-parser.ts";
 import { formatMiniHeader, monoSanitize } from "./core/frontend-modes.ts";
 import { appendPromptHistory, loadPromptHistory } from "./core/history.ts";
@@ -78,11 +99,12 @@ import {
   shouldAutoShowSidebar,
   type DiffViewMode,
 } from "./core/layout.ts";
+import { parseMarkdown } from "./core/markdown-parser.ts";
 import { ICONS, type SoundEvent } from "./core/motion.ts";
 import {
   DISABLE_SGR_MOUSE,
   ENABLE_SGR_MOUSE,
-  attachSgrMouseInterceptor,
+  attachStdinInterceptor,
   hitTestAutocomplete,
   hitTestModalPicker,
   hitTestPermissionDock,
@@ -98,15 +120,29 @@ import {
 import { dispatchAttentionNotification } from "./core/notifications.ts";
 import { createSlotRegistry, type SlotContext, type SlotRegistry } from "./core/slots.ts";
 import {
+  expandSnippetTemplate,
+  loadCustomSnippets,
+  type CustomSnippet,
+} from "./core/snippets.ts";
+import {
   listAvailableThemes,
   resolveNamedTheme,
   type CustomThemeDefinition,
 } from "./core/themes.ts";
 import type { ThemeMode } from "./core/tokens.ts";
+import {
+  findAdjacentUserTurn,
+  formatDefaultExportFilename,
+  formatSessionMarkdown,
+  searchTranscript,
+} from "./core/transcript-tools.ts";
+import fs from "node:fs";
+import path from "node:path";
 import { AgyLogo } from "./components/AgyLogo.tsx";
 import { AutocompletePopover } from "./components/AutocompletePopover.tsx";
 import { DiffViewer } from "./components/DiffViewer.tsx";
-import { MarkdownView } from "./components/MarkdownView.tsx";
+import { PreviewModal, ShortcutsModal } from "./components/InfoModals.tsx";
+import { MarkdownView, renderHighlightedSegments } from "./components/MarkdownView.tsx";
 import { ToastNotification } from "./components/Overlays.tsx";
 import { PermissionDock } from "./components/PermissionDock.tsx";
 import {
@@ -138,6 +174,8 @@ export interface AppProps {
   initialDiffView?: "auto" | DiffViewMode;
   initialShowThinking?: boolean;
   initialMouseEnabled?: boolean;
+  initialScrollStep?: number;
+  initialDiffMaxLines?: number;
   initialSpinnerPreset?: string;
   resumeConversationId?: string;
   continueRecent?: boolean;
@@ -146,6 +184,7 @@ export interface AppProps {
   sandbox?: boolean;
   dangerouslySkipPermissions?: boolean;
   customThemes?: Record<string, CustomThemeDefinition>;
+  customSnippets?: CustomSnippet[];
   slotRegistry?: SlotRegistry;
   acpClientOptions?: AcpClientOptions;
   fallbackStreamRunner?: typeof runAgyTurnStream;
@@ -153,9 +192,33 @@ export interface AppProps {
   historyDir?: string;
   clipboardWriter?: (text: string) => ClipboardResult;
   preflightCheck?: () => Promise<{ available: boolean; version?: string; error?: string }>;
+  externalEditorRunner?: (initialText: string) => ExternalEditorResult;
+  gitStatusProvider?: () => Promise<GitStatusInfo | null>;
+  gitDiffProvider?: (filePath: string) => Promise<{ title: string; diffText: string; isDiff: boolean }>;
+  updateCheckProvider?: () => Promise<UpdateCheckResult>;
 }
 
-type ModalKind = "none" | "command" | "model" | "effort" | "theme" | "sessions";
+const APP_VERSION = "0.3.0";
+
+type ModalKind =
+  | "none"
+  | "command"
+  | "model"
+  | "effort"
+  | "theme"
+  | "sessions"
+  | "history"
+  | "keys"
+  | "preview";
+
+interface PreviewModalState {
+  title: string;
+  subtitle?: string;
+  lines: string[];
+  isDiff?: boolean;
+  scrollOffset: number;
+  pasteBlock?: PasteBlock;
+}
 
 interface ChatEntry {
   id: string;
@@ -228,7 +291,11 @@ const BUILTIN_SLASH_COMMANDS: SlashCommandEntry[] = [
   { name: "/mode", description: "Cycle mode (auto | plan | accept-edits)" },
   { name: "/sessions", description: "Browse & resume saved AGY conversations" },
   { name: "/resume", description: "Alias for /sessions" },
-  { name: "/copy", description: "Copy last reply (or /copy code for last code block)" },
+  { name: "/copy", description: "Copy last reply (/copy code [N] for code block)" },
+  { name: "/find", description: "Search transcript in-place (Ctrl+F, n/N jump)" },
+  { name: "/export", description: "Export transcript to Markdown (/export [file.md])" },
+  { name: "/edit", description: "Compose prompt in external $EDITOR (Ctrl+G)" },
+  { name: "/paste", description: "Preview or expand [Pasted N lines] chip (/paste expand)" },
   { name: "/expand", description: "Toggle expand/collapse on diff previews (/expand all|collapse)" },
   { name: "/pane", description: "Cycle right pane (info | agents | shell)" },
   { name: "/shell", description: "Open & focus integrated shell runner" },
@@ -237,6 +304,9 @@ const BUILTIN_SLASH_COMMANDS: SlashCommandEntry[] = [
   { name: "/mouse", description: "Toggle mouse tracking for native drag-selection" },
   { name: "/sound", description: "Toggle opt-in attention notifications" },
   { name: "/animations", description: "Toggle animations / reduced motion" },
+  { name: "/git", description: "Refresh Git branch & dirty status" },
+  { name: "/doctor", description: "Run environment, ACP, MCP & terminal diagnostics" },
+  { name: "/keys", description: "Open categorized keyboard & mouse shortcuts (F1)" },
   { name: "/mini", description: "Toggle Mini Split-Footer / Fullscreen" },
   { name: "/mono", description: "Toggle pure 7-bit ASCII monochrome mode" },
   { name: "/clear", description: "Clear conversation transcript" },
@@ -260,6 +330,8 @@ export function App({
   initialDiffView = DEFAULT_CONFIG.diffView,
   initialShowThinking = DEFAULT_CONFIG.showThinking,
   initialMouseEnabled = DEFAULT_CONFIG.mouseEnabled,
+  initialScrollStep = DEFAULT_CONFIG.scrollStep,
+  initialDiffMaxLines = DEFAULT_CONFIG.diffMaxLines,
   initialSpinnerPreset = DEFAULT_CONFIG.spinnerPreset,
   resumeConversationId,
   continueRecent = false,
@@ -268,6 +340,7 @@ export function App({
   sandbox = false,
   dangerouslySkipPermissions = false,
   customThemes = {},
+  customSnippets,
   slotRegistry,
   acpClientOptions,
   fallbackStreamRunner = runAgyTurnStream,
@@ -275,6 +348,10 @@ export function App({
   historyDir,
   clipboardWriter = copyToClipboard,
   preflightCheck,
+  externalEditorRunner,
+  gitStatusProvider,
+  gitDiffProvider,
+  updateCheckProvider,
 }: AppProps) {
   const { exit } = useApp();
   const { stdout } = useStdout();
@@ -307,13 +384,24 @@ export function App({
   const [diffPref, setDiffPref] = useState<"auto" | DiffViewMode>(initialDiffView);
   const [showThinking, setShowThinking] = useState(initialShowThinking);
   const [mouseEnabled, setMouseEnabled] = useState(initialMouseEnabled);
+  const scrollStep = Math.max(1, Math.min(12, Math.round(initialScrollStep)));
+  const diffMaxLines = Math.max(5, Math.min(200, Math.round(initialDiffMaxLines)));
   const [rightPaneMode, setRightPaneMode] = useState<ActiveRightPane>("sidebar");
   const [shellFocused, setShellFocused] = useState(false);
 
   // Preflight onboarding banner (when `agy` binary is missing)
   const [preflightMissing, setPreflightMissing] = useState<string | null>(null);
+  const [gitStatus, setGitStatus] = useState<GitStatusInfo | null>(null);
+  const [updateHint, setUpdateHint] = useState<string | null>(null);
+  const acpLatencyMsRef = useRef<number | null>(null);
 
-  // Prompt, Smart Paste & Persistent History
+  // Custom slash snippets (.agyui/commands/*.md + ~/.config/agyui/commands/*.md)
+  const loadedSnippets = useMemo<CustomSnippet[]>(
+    () => customSnippets ?? (disableControlPlane ? [] : loadCustomSnippets()),
+    [customSnippets, disableControlPlane],
+  );
+
+  // Prompt, Smart Paste, Undo/Redo, Message Queue & Persistent History
   const shouldPersistHistory = !disableControlPlane || Boolean(historyDir);
   const [input, setInput] = useState("");
   const [cursorPos, setCursorPos] = useState(0);
@@ -321,11 +409,22 @@ export function App({
   const [promptHistory, setPromptHistory] = useState<string[]>(() =>
     shouldPersistHistory ? loadPromptHistory(historyDir) : [],
   );
+  const [queuedPrompts, setQueuedPrompts] = useState<string[]>([]);
+  const queuedPromptsRef = useRef<string[]>([]);
+  queuedPromptsRef.current = queuedPrompts;
+  const undoStackRef = useRef<ComposerUndoStack>(createUndoStack());
   const pasteBlocksRef = useRef<PasteBlock[]>([]);
   const historyCursorRef = useRef<number | null>(null);
   const historyDraftRef = useRef("");
+  const historyOptionMapRef = useRef<Map<string, string>>(new Map());
   const [workspaceFiles, setWorkspaceFiles] = useState<string[]>([]);
   const [acpCommands, setAcpCommands] = useState<AcpSlashCommand[]>([]);
+
+  // Inline Transcript Search (Ctrl+F / /find)
+  const [findActive, setFindActive] = useState(false);
+  const [findInputFocused, setFindInputFocused] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
+  const [findMatchIndex, setFindMatchIndex] = useState(0);
 
   // Session, Transcript & Sticky Scroll
   const [isBusy, setIsBusy] = useState(false);
@@ -343,18 +442,28 @@ export function App({
   const promptBoxRef = useRef<DOMElement | null>(null);
   const permDockRef = useRef<DOMElement | null>(null);
   const autocompleteRef = useRef<DOMElement | null>(null);
+  const queueChipRef = useRef<DOMElement | null>(null);
+  const findBarRef = useRef<DOMElement | null>(null);
   const preflightBannerRef = useRef<DOMElement | null>(null);
   const messageRefs = useRef<Map<string, DOMElement>>(new Map());
+  const blockRefs = useRef<Map<string, DOMElement>>(new Map());
+  const codeHeaderBoundsRef = useRef<
+    Array<{ codeIndex: number; top: number; badgeStartCol: number; badgeEndCol: number }>
+  >([]);
   const layoutMetricsRef = useRef<{
     promptHeight: number;
     permHeight: number;
     acHeight: number;
+    queueHeight: number;
+    findHeight: number;
     preflightHeight: number;
     entryBounds: Array<{ id: string; role: ChatEntry["role"]; top: number; height: number }>;
   }>({
     promptHeight: 4,
     permHeight: 6,
     acHeight: 0,
+    queueHeight: 0,
+    findHeight: 0,
     preflightHeight: 0,
     entryBounds: [],
   });
@@ -394,6 +503,9 @@ export function App({
   const [modalQuery, setModalQuery] = useState("");
   const [modalIndex, setModalIndex] = useState(0);
   const [modalWindowStart, setModalWindowStart] = useState<number | undefined>(undefined);
+  const [keysModalScroll, setKeysModalScroll] = useState(0);
+  const [previewModalState, setPreviewModalState] = useState<PreviewModalState | null>(null);
+  const themeBeforeModalRef = useRef<string | null>(null);
 
   // Mouse Hover state (Fullscreen SGR 1006)
   const [hoveredSidebarTarget, setHoveredSidebarTarget] = useState<SidebarHoverTarget | null>(null);
@@ -403,6 +515,7 @@ export function App({
   const [hoveredPermIdx, setHoveredPermIdx] = useState<number | null>(null);
   const [hoveredAcIdx, setHoveredAcIdx] = useState<number | null>(null);
   const [hoveredDiffId, setHoveredDiffId] = useState<string | null>(null);
+  const [hoveredCodeIndex, setHoveredCodeIndex] = useState<number | null>(null);
   const setHoverTarget = (next: SidebarHoverTarget | null) => {
     if (!sameSidebarHoverTarget(hoveredSidebarRef.current, next)) {
       hoveredSidebarRef.current = next;
@@ -575,9 +688,62 @@ export function App({
     }
   };
 
+  const applyComposerEdit = (nextValue: string, nextCursor: number) => {
+    undoStackRef.current = pushUndoSnapshot(undoStackRef.current, {
+      value: input,
+      cursor: cursorPos,
+    });
+    setInput(nextValue);
+    setCursorPos(Math.max(0, Math.min([...nextValue].length, nextCursor)));
+    if (nextValue.length === 0) {
+      pasteBlocksRef.current = [];
+    }
+    historyCursorRef.current = null;
+  };
+
+  const popLatestQueuedPrompt = () => {
+    const current = queuedPromptsRef.current;
+    if (current.length === 0) return;
+    const popped = current[current.length - 1];
+    const nextQueue = current.slice(0, -1);
+    queuedPromptsRef.current = nextQueue;
+    setQueuedPrompts(nextQueue);
+    applyComposerEdit(popped, [...popped].length);
+    showNotice("Popped queued prompt back into composer");
+  };
+
   const resetTranscriptScrollToBottom = () => {
     setTranscriptScroll(0);
     setHasUnreadBelow(false);
+  };
+
+  const scrollToMessageId = (msgId: string) => {
+    const bound = layoutMetricsRef.current.entryBounds.find((b) => b.id === msgId);
+    if (!bound) return;
+    const targetTop = Math.max(0, Math.min(maxScrollRef.current, bound.top - 1));
+    const nextScroll = Math.max(0, maxScrollRef.current - targetTop);
+    setTranscriptScroll(nextScroll);
+    if (nextScroll === 0) setHasUnreadBelow(false);
+  };
+
+  const openPastePreviewModal = (block: PasteBlock) => {
+    setPreviewModalState({
+      title: `Paste Preview ${block.token}`,
+      subtitle: `${block.lineCount} lines · ${block.content.length} chars`,
+      lines: block.content.split("\n"),
+      isDiff: false,
+      scrollOffset: 0,
+      pasteBlock: block,
+    });
+    setModal("preview");
+  };
+
+  const refreshGitStatus = () => {
+    if (disableControlPlane && !gitStatusProvider) return;
+    const fn = gitStatusProvider ?? (() => fetchGitStatus(process.cwd()));
+    void fn().then((status) => {
+      if (!unmountedRef.current) setGitStatus(status);
+    });
   };
 
   const toggleDiffExpanded = (id: string) => {
@@ -605,12 +771,21 @@ export function App({
   };
 
   const handleMouseEventRef = useRef<(mouse: MouseEvent) => void>(() => {});
+  const handleF1ToggleRef = useRef<() => void>(() => {});
 
-  // Intercept SGR 1006 mouse packets before Ink v8 drops non-key CSI sequences
+  // Intercept SGR 1006 mouse packets & F1 escape sequences before Ink v8 strips/drops them
   useEffect(() => {
-    if (!isRawModeSupported || miniMode || !mouseEnabled || !stdin) return;
-    return attachSgrMouseInterceptor(stdin, (ev) => {
-      handleMouseEventRef.current(ev);
+    if (!isRawModeSupported || !stdin) return;
+    const trackMouse = !miniMode && mouseEnabled;
+    return attachStdinInterceptor(stdin, {
+      onMouse: trackMouse
+        ? (ev) => {
+            handleMouseEventRef.current(ev);
+          }
+        : undefined,
+      onF1: () => {
+        handleF1ToggleRef.current();
+      },
     });
   }, [stdin, isRawModeSupported, miniMode, mouseEnabled]);
 
@@ -691,6 +866,27 @@ export function App({
       cancelled = true;
     };
   }, [disableControlPlane, preflightCheck, acpClientOptions?.command]);
+
+  // Git branch/dirty status pill on startup
+  useEffect(() => {
+    refreshGitStatus();
+  }, [disableControlPlane, gitStatusProvider]);
+
+  // Subtle 24h-cached npm update check (non-blocking, skipped in tests / disableControlPlane)
+  useEffect(() => {
+    if (disableControlPlane && !updateCheckProvider) return;
+    let cancelled = false;
+    const fn = updateCheckProvider ?? (() => checkForUpdateCached(APP_VERSION));
+    void fn().then((res) => {
+      if (cancelled || unmountedRef.current) return;
+      if (res.updateAvailable && res.latestVersion) {
+        setUpdateHint(`v${res.latestVersion} avail`);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [disableControlPlane, updateCheckProvider]);
 
   // Persistent ACP stdio connection lifecycle (with 1-time automatic reconnect on unexpected drop)
   const connectAcpSessionRef = useRef<
@@ -943,7 +1139,9 @@ export function App({
     void (async () => {
       bootstrappingAcpRef.current = true;
       try {
+        const initStartedAt = Date.now();
         await client.initialize();
+        acpLatencyMsRef.current = Math.max(0, Date.now() - initStartedAt);
         if (unmountedRef.current || gen !== acpGenerationRef.current) return;
         let targetResumeId = opts.forceNew ? undefined : (opts.resumeId ?? resumeConversationId);
         if (!opts.forceNew && !targetResumeId && !opts.isAutoReconnect && continueRecent) {
@@ -1053,22 +1251,74 @@ export function App({
       ? { label: AGY_FLAG_BADGES.sandbox.label, color: theme.hue.orange["400"] as string }
       : undefined;
 
-  // Combined slash commands (built-in + live ACP)
+  // Combined slash commands (built-in + custom snippets + live ACP)
   const allCommands = useMemo(() => {
     const map = new Map<string, SlashCommandEntry>();
     for (const c of BUILTIN_SLASH_COMMANDS) map.set(c.name, c);
+    for (const s of loadedSnippets) {
+      map.set(s.name, { name: s.name, description: s.description });
+    }
     for (const c of acpCommands) {
       if (!map.has(c.name)) map.set(c.name, c);
     }
     return [...map.values()];
-  }, [acpCommands]);
+  }, [acpCommands, loadedSnippets]);
+
+  const argProviders = useMemo<SlashArgProviderMap>(
+    () => ({
+      "/theme": () =>
+        listAvailableThemes(customThemes).map((name) => ({
+          value: name,
+          description: customThemes[name] ? "custom" : "built-in",
+        })),
+      "/model": () =>
+        models.map((m) => ({
+          value: m.id,
+          description: m.label,
+        })),
+      "/effort": () =>
+        (thoughtLevels.length > 0
+          ? thoughtLevels.map((lvl) => ({ value: lvl.value, description: lvl.name }))
+          : EFFORT_LEVELS.map((lvl) => ({ value: lvl }))),
+      "/diff": () => [
+        { value: "auto", description: "Wide split, narrow unified" },
+        { value: "split", description: "Side-by-side diff" },
+        { value: "unified", description: "Full-width unified diff" },
+      ],
+      "/mode": () => [
+        { value: "auto", description: "Default AGY mode" },
+        { value: "plan", description: "Plan-first mode" },
+        { value: "accept-edits", description: "Auto-accept file edits" },
+      ],
+      "/mouse": () => [
+        { value: "on", description: "Enable hover/click/wheel" },
+        { value: "off", description: "Native drag-selection" },
+      ],
+      "/copy": () => [
+        { value: "reply", description: "Copy last assistant reply" },
+        { value: "code", description: "Copy last code block (or code N)" },
+      ],
+      "/expand": () => [
+        { value: "all", description: "Expand all diff previews" },
+        { value: "collapse", description: "Collapse all diff previews" },
+      ],
+      "/thinking": () => [
+        { value: "show", description: "Show thinking sequence" },
+        { value: "hide", description: "Hide thinking sequence" },
+      ],
+      "/paste": () => [
+        { value: "expand", description: "Expand paste chip inline" },
+      ],
+    }),
+    [customThemes, models, thoughtLevels],
+  );
 
   const autocomplete = useMemo(
     () =>
-      modal === "none" && !shellFocused && !activePermission
-        ? computeAutocomplete(input, allCommands, workspaceFiles, 8)
+      modal === "none" && !shellFocused && !activePermission && !findInputFocused
+        ? computeAutocomplete(input, allCommands, workspaceFiles, 8, argProviders)
         : null,
-    [input, allCommands, workspaceFiles, modal, shellFocused, activePermission],
+    [input, allCommands, workspaceFiles, argProviders, modal, shellFocused, activePermission, findInputFocused],
   );
 
   useEffect(() => {
@@ -1090,7 +1340,7 @@ export function App({
 
     if (modal === "command") {
       return filter(
-        BUILTIN_SLASH_COMMANDS.map((c) => ({
+        allCommands.map((c) => ({
           id: c.name,
           label: c.name,
           detail: c.description,
@@ -1143,21 +1393,90 @@ export function App({
         })),
       );
     }
+    if (modal === "history") {
+      const seen = new Set<string>();
+      const opts: PickerOption[] = [];
+      const map = new Map<string, string>();
+      for (let i = promptHistory.length - 1; i >= 0; i--) {
+        const raw = promptHistory[i];
+        if (seen.has(raw)) continue;
+        seen.add(raw);
+        const id = `hist:${opts.length}`;
+        map.set(id, raw);
+        const lineCount = raw.split("\n").length;
+        const singleLine = raw.replace(/\n/g, mono ? " / " : " \u21b5 ");
+        if (!q || raw.toLowerCase().includes(q) || singleLine.toLowerCase().includes(q)) {
+          opts.push({
+            id,
+            label: singleLine,
+            detail: lineCount > 1 ? `${lineCount} lines` : undefined,
+          });
+        }
+      }
+      historyOptionMapRef.current = map;
+      return opts;
+    }
     return [];
-  }, [modal, modalQuery, models, modelId, effort, thoughtLevels, customThemes, themeName, themeMode, conversations]);
+  }, [modal, modalQuery, allCommands, models, modelId, effort, thoughtLevels, customThemes, themeName, themeMode, conversations, promptHistory, mono]);
 
+  const prevModalQueryRef = useRef(modalQuery);
   useEffect(() => {
-    setModalIndex(0);
-    setModalWindowStart(undefined);
-  }, [modal, modalQuery]);
+    if (prevModalQueryRef.current !== modalQuery) {
+      prevModalQueryRef.current = modalQuery;
+      setModalIndex(0);
+      setModalWindowStart(undefined);
+    }
+  }, [modalQuery]);
+
+  // Live /theme preview while arrowing or hovering inside the theme picker
+  useEffect(() => {
+    if (modal !== "theme") return;
+    const activeOpt = modalOptions[modalIndex];
+    if (activeOpt && activeOpt.id !== themeName) {
+      setThemeName(activeOpt.id);
+    }
+  }, [modal, modalIndex, modalOptions, themeName]);
+
+  const findMatches = useMemo(
+    () => (findActive && findQuery.trim() ? searchTranscript(messages, findQuery) : []),
+    [findActive, findQuery, messages],
+  );
 
   const openModal = (kind: ModalKind) => {
+    if (kind === "theme") {
+      themeBeforeModalRef.current = themeName;
+      const available = listAvailableThemes(customThemes);
+      const currentIdx = available.indexOf(themeName);
+      setModalIndex(currentIdx >= 0 ? currentIdx : 0);
+    } else {
+      setModalIndex(0);
+    }
+    if (kind === "keys") {
+      setKeysModalScroll(0);
+    }
     setModal(kind);
     setModalQuery("");
-    setModalIndex(0);
+    prevModalQueryRef.current = "";
     setModalWindowStart(undefined);
     if (kind === "sessions") {
       void fetchAgyConversations().then((list) => setConversations(list));
+    }
+  };
+
+  const closeModal = () => {
+    if (modal === "theme" && themeBeforeModalRef.current !== null) {
+      setThemeName(themeBeforeModalRef.current);
+      themeBeforeModalRef.current = null;
+    }
+    setModal("none");
+    setPreviewModalState(null);
+  };
+
+  handleF1ToggleRef.current = () => {
+    if (modal === "keys") {
+      closeModal();
+    } else if (modal === "none") {
+      openModal("keys");
     }
   };
 
@@ -1297,9 +1616,30 @@ export function App({
     });
   };
 
+  const launchExternalEditor = (seedText = input) => {
+    const res = externalEditorRunner
+      ? externalEditorRunner(seedText)
+      : openInExternalEditor(seedText, {
+          stdout: stdout as Partial<NodeJS.WriteStream>,
+          stdin: stdin as NodeJS.ReadStream & { setRawMode?: (mode: boolean) => void },
+          useAltScreen: !miniMode,
+          mouseEnabled,
+        });
+    if (res.ok) {
+      applyComposerEdit(res.text, [...res.text].length);
+      pasteBlocksRef.current = [];
+      showNotice(`Loaded ${res.text.length} chars from ${res.editor}`, "Editor");
+    } else {
+      showNotice(res.error ?? `Failed to open ${res.editor}`, "Editor");
+    }
+  };
+
+  const submitPromptTextRef = useRef<(rawText: string) => Promise<void>>(async () => {});
+
   const executeSlashCommand = async (raw: string): Promise<boolean> => {
     const [cmd, ...rest] = raw.trim().split(/\s+/);
     const arg = rest.join(" ").trim();
+    const cmdLower = cmd.toLowerCase();
 
     if (cmd === "/quit" || cmd === "/exit") {
       turnCancelledRef.current = true;
@@ -1397,8 +1737,14 @@ export function App({
       return true;
     }
     if (cmd === "/diff") {
-      const order: Array<"auto" | DiffViewMode> = ["auto", "split", "unified"];
-      const next = order[(order.indexOf(diffPref) + 1) % order.length];
+      const lower = arg.toLowerCase();
+      let next: "auto" | DiffViewMode;
+      if (lower === "auto" || lower === "split" || lower === "unified") {
+        next = lower;
+      } else {
+        const order: Array<"auto" | DiffViewMode> = ["auto", "split", "unified"];
+        next = order[(order.indexOf(diffPref) + 1) % order.length];
+      }
       setDiffPref(next);
       persist({ diffView: next });
       showNotice(`Diff view: ${next}`);
@@ -1489,6 +1835,24 @@ export function App({
     }
     if (cmd === "/copy") {
       const lower = arg.toLowerCase();
+      const codeIndexMatch = /^code\s+(\d+)$/.exec(lower);
+      if (codeIndexMatch) {
+        const idx = Number.parseInt(codeIndexMatch[1], 10);
+        const block = extractCodeBlockByIndex(messages, idx);
+        if (!block) {
+          const total = extractAllCodeBlocks(messages).length;
+          showNotice(`Code block #${idx} not found (${total} available)`, "Copy");
+          return true;
+        }
+        const res = clipboardWriter(block.code);
+        if (res.ok) {
+          const tag = block.lang ? ` (${block.lang})` : "";
+          showNotice(`Copied code block #${block.index} (${block.lineCount} lines${tag})`, "Copy");
+        } else {
+          showNotice(res.error ?? "Clipboard copy failed", "Copy");
+        }
+        return true;
+      }
       if (lower === "code") {
         const block = extractLastCodeBlock(messages);
         if (!block) {
@@ -1515,6 +1879,112 @@ export function App({
       } else {
         showNotice(res.error ?? "Clipboard copy failed", "Copy");
       }
+      return true;
+    }
+    if (cmd === "/find") {
+      if (arg) {
+        setFindActive(true);
+        setFindQuery(arg);
+        setFindInputFocused(false);
+        setFindMatchIndex(0);
+        const matches = searchTranscript(messages, arg);
+        if (matches.length > 0) {
+          scrollToMessageId(matches[0].messageId);
+          showNotice(`Found ${matches.length} matching message(s)`);
+        } else {
+          showNotice(`No matches for "${arg}"`, "Find");
+        }
+      } else {
+        setFindActive(true);
+        setFindInputFocused(true);
+      }
+      return true;
+    }
+    if (cmd === "/export") {
+      const targetName = arg || formatDefaultExportFilename();
+      const absTarget = path.resolve(process.cwd(), targetName);
+      const relTarget = path.relative(process.cwd(), absTarget) || path.basename(absTarget);
+      try {
+        const md = formatSessionMarkdown({
+          title: sessionTitle,
+          cwd: process.cwd(),
+          model: activeModelDisplay,
+          mode: agyMode,
+          effort: displayedEffort || undefined,
+          messages,
+        });
+        fs.writeFileSync(absTarget, md, "utf8");
+        showNotice(`Exported ${messages.length} items -> ${relTarget}`, "Export");
+      } catch (err) {
+        showNotice(err instanceof Error ? err.message : "Export failed", "Export");
+      }
+      return true;
+    }
+    if (cmd === "/edit") {
+      launchExternalEditor(arg || input);
+      return true;
+    }
+    if (cmd === "/paste") {
+      const blocks = pasteBlocksRef.current;
+      if (blocks.length === 0) {
+        showNotice("No collapsed paste chips in composer", "Paste");
+        return true;
+      }
+      const targetBlock =
+        findPasteBlockAtCursor(input, cursorPos, blocks) ?? blocks[blocks.length - 1];
+      if (arg.toLowerCase() === "expand") {
+        const expandedEdit = expandSinglePasteBlock(input, targetBlock);
+        pasteBlocksRef.current = blocks.filter((b) => b.token !== targetBlock.token);
+        applyComposerEdit(expandedEdit.value, expandedEdit.cursor);
+        showNotice(`Expanded ${targetBlock.token}`);
+      } else {
+        openPastePreviewModal(targetBlock);
+      }
+      return true;
+    }
+    if (cmd === "/git") {
+      if (disableControlPlane && !gitStatusProvider) {
+        showNotice("Git status disabled in test mode");
+        return true;
+      }
+      const fn = gitStatusProvider ?? (() => fetchGitStatus(process.cwd()));
+      const status = await fn();
+      setGitStatus(status);
+      if (status) {
+        showNotice(
+          `Branch ${status.branch}${status.dirtyCount > 0 ? ` (${status.dirtyCount} dirty)` : " (clean)"}`,
+          "Git",
+        );
+      } else {
+        showNotice("Not inside a Git repository", "Git");
+      }
+      return true;
+    }
+    if (cmd === "/doctor") {
+      const checkFn = preflightCheck ?? (() => checkAgyBinaryAvailable(acpClientOptions?.command ?? "agy"));
+      const agyRes = await checkFn();
+      const enabledMcp = mcpServers.filter((m) => m.status === "enabled").length;
+      const report = formatDoctorReport({
+        appVersion: APP_VERSION,
+        agyAvailable: agyRes.available,
+        agyVersion: agyRes.version,
+        agyError: agyRes.error,
+        transportLabel,
+        acpLatencyMs: acpLatencyMsRef.current,
+        mcpEnabledCount: enabledMcp,
+        mcpTotalCount: mcpServers.length,
+        terminalCols: size.cols,
+        terminalRows: size.rows,
+        mouseEnabled,
+        mono,
+        snippetCount: loadedSnippets.length,
+        gitStatus,
+      });
+      pushMessage({ role: "system", text: report });
+      return true;
+    }
+    if (cmd === "/keys") {
+      openModal("keys");
       return true;
     }
     if (cmd === "/expand") {
@@ -1583,8 +2053,19 @@ export function App({
     if (cmd === "/help") {
       pushMessage({
         role: "system",
-        text: "Commands: /new /reconnect /model /effort /theme /dark /light /mode /sessions /copy [code] /expand [all|collapse] /pane /shell /diff /thinking /mouse /sound /animations /mini /mono /clear /exit | Keys: Shift+Enter/Ctrl+J newline, Up/Down history, Ctrl+W/U edit, Ctrl+O thinking, Ctrl+P palette, Ctrl+B sidebar, Ctrl+] pane, Ctrl+T shell, PgUp/PgDn scroll, Ctrl+C quit",
+        text: "Commands: /new /reconnect /model /effort /theme /dark /light /mode /sessions /copy [code [N]] /find /export /edit /paste /expand [all|collapse] /pane /shell /diff /thinking /mouse /sound /animations /git /doctor /keys /mini /mono /clear /exit | Keys: F1 shortcuts, Ctrl+F find, Ctrl+R history, Ctrl+G editor, Ctrl+Z/Y undo/redo, Ctrl+Up/Down turns, Alt+Up pop queue, Ctrl+O thinking, Ctrl+P palette, Ctrl+C quit",
       });
+      return true;
+    }
+    // Custom Markdown slash command snippets (.agyui/commands/*.md + ~/.config/agyui/commands/*.md)
+    const snippet = loadedSnippets.find((s) => s.name === cmdLower);
+    if (snippet) {
+      const expandedPrompt = expandSnippetTemplate(snippet.template, arg);
+      if (expandedPrompt) {
+        void submitPromptTextRef.current(expandedPrompt);
+      } else {
+        showNotice(`Snippet ${snippet.name} expanded to empty prompt`, "Snippet");
+      }
       return true;
     }
     return false;
@@ -1612,25 +2093,17 @@ export function App({
     }
   };
 
-  const handleSubmit = async (raw: string) => {
-    const expanded = expandPasteBlocks(raw, pasteBlocksRef.current);
-    const trimmed = expanded.trim();
+  const submitPromptText = async (promptText: string) => {
+    const trimmed = promptText.trim();
     if (!trimmed) return;
-    pasteBlocksRef.current = [];
-    historyCursorRef.current = null;
-    historyDraftRef.current = "";
-    setInputWithCursor("");
 
-    setPromptHistory((prev) =>
-      appendPromptHistory(trimmed, prev, historyDir, shouldPersistHistory),
-    );
-
-    if (trimmed.startsWith("/")) {
-      const handled = await executeSlashCommand(trimmed);
-      if (handled) return;
+    if (isBusyRef.current) {
+      const nextQueue = [...queuedPromptsRef.current, trimmed];
+      queuedPromptsRef.current = nextQueue;
+      setQueuedPrompts(nextQueue);
+      showNotice(`Queued (${nextQueue.length}) — Alt+Up to edit`, "Queue");
+      return;
     }
-
-    if (isBusyRef.current) return;
     isBusyRef.current = true;
 
     pushMessage({ role: "user", text: trimmed });
@@ -1650,6 +2123,17 @@ export function App({
     const finishTurn = () => {
       isBusyRef.current = false;
       if (!unmountedRef.current) setIsBusy(false);
+      refreshGitStatus();
+      if (!unmountedRef.current && !turnCancelledRef.current && queuedPromptsRef.current.length > 0) {
+        const [nextPrompt, ...rest] = queuedPromptsRef.current;
+        queuedPromptsRef.current = rest;
+        setQueuedPrompts(rest);
+        setTimeout(() => {
+          if (!unmountedRef.current && !isBusyRef.current) {
+            void submitPromptTextRef.current(nextPrompt);
+          }
+        }, 0);
+      }
     };
 
     // 1. Primary Transport: Persistent ACP stdio
@@ -1796,9 +2280,34 @@ export function App({
       finishTurn();
     }
   };
+  submitPromptTextRef.current = submitPromptText;
+
+  const handleSubmit = async (raw: string) => {
+    const expanded = expandPasteBlocks(raw, pasteBlocksRef.current);
+    const trimmed = expanded.trim();
+    if (!trimmed) return;
+    pasteBlocksRef.current = [];
+    historyCursorRef.current = null;
+    historyDraftRef.current = "";
+    setInputWithCursor("");
+
+    setPromptHistory((prev) =>
+      appendPromptHistory(trimmed, prev, historyDir, shouldPersistHistory),
+    );
+
+    if (trimmed.startsWith("/")) {
+      const handled = await executeSlashCommand(trimmed);
+      if (handled) return;
+    }
+
+    await submitPromptText(trimmed);
+  };
 
   const handleModalSelect = (opt: PickerOption) => {
     const kind = modal;
+    if (kind === "theme") {
+      themeBeforeModalRef.current = null;
+    }
     setModal("none");
     if (kind === "command") {
       void executeSlashCommand(opt.id);
@@ -1821,6 +2330,11 @@ export function App({
       showNotice(`Theme: ${opt.id} (${themeMode})`);
     } else if (kind === "sessions") {
       resumeConversation(opt.id, opt.label);
+    } else if (kind === "history") {
+      const rawPrompt = historyOptionMapRef.current.get(opt.id) ?? opt.label;
+      pasteBlocksRef.current = [];
+      applyComposerEdit(rawPrompt, [...rawPrompt].length);
+      showNotice("Loaded prompt from history");
     }
   };
 
@@ -1850,14 +2364,45 @@ export function App({
     const footerAreaRows = 1; // home.footer line at bottom
     const bodyHeight = Math.max(1, size.rows - footerAreaRows);
 
-    // 1. Modal Picker active — mouse hover, wheel, click option, click close/outside
+    // 1. Modal active — mouse hover, wheel, click option, click close/outside
     if (modal !== "none") {
       setHoverTarget(null);
       setFooterHoverTarget(null);
       setHoveredPermIdx(null);
       setHoveredAcIdx(null);
       setHoveredDiffId(null);
-      const modalSize = modal === "sessions" ? "large" : "medium";
+      setHoveredCodeIndex(null);
+
+      if (modal === "keys" || modal === "preview") {
+        if (mouse.action === "wheelUp" || mouse.action === "wheelDown") {
+          const delta = mouse.action === "wheelUp" ? -scrollStep : scrollStep;
+          if (modal === "keys") {
+            setKeysModalScroll((prev) => Math.max(0, prev + delta));
+          } else {
+            setPreviewModalState((prev) =>
+              prev ? { ...prev, scrollOffset: Math.max(0, prev.scrollOffset + delta) } : null,
+            );
+          }
+          return;
+        }
+        if (mouse.action === "down" && mouse.button === "left") {
+          const hit = hitTestModalPicker(mouse.x, mouse.y, {
+            terminalWidth: size.cols,
+            terminalHeight: size.rows,
+            size: "large",
+            hasSubtitle: modal === "preview" && Boolean(previewModalState?.subtitle),
+            visibleCount: Math.max(6, Math.min(20, size.rows - 11)),
+            closeLabel: modal === "keys" ? "esc / F1" : "esc",
+            mono,
+          });
+          if (hit.kind === "close" || hit.kind === "outside") {
+            closeModal();
+          }
+        }
+        return;
+      }
+
+      const modalSize = modal === "sessions" || modal === "history" ? "large" : "medium";
       const hasSubtitle = modal === "theme";
       const { start, maxVisible } = computePickerWindow(
         modalIndex,
@@ -1903,7 +2448,7 @@ export function App({
           const chosen = modalOptions[start + hit.visibleIndex];
           if (chosen) handleModalSelect(chosen);
         } else if (hit.kind === "close" || hit.kind === "outside") {
-          setModal("none");
+          closeModal();
         }
       }
       return;
@@ -1936,7 +2481,7 @@ export function App({
         if (mouse.action === "wheelUp" || mouse.action === "wheelDown") {
           if (rightPaneMode === "shell") {
             setShellScroll((prev) =>
-              mouse.action === "wheelUp" ? prev + 3 : Math.max(0, prev - 3),
+              mouse.action === "wheelUp" ? prev + scrollStep : Math.max(0, prev - scrollStep),
             );
           } else if (rightPaneMode === "agentview" && conversations.length > 0) {
             const delta = mouse.action === "wheelUp" ? -1 : 1;
@@ -1962,6 +2507,29 @@ export function App({
 
         if (mouse.action === "move") {
           setHoverTarget(target);
+          return;
+        }
+
+        // Right-click or Shift+left-click on Sidebar modified file -> preview git diff
+        if (
+          mouse.action === "down" &&
+          target?.kind === "modified_item" &&
+          (mouse.button === "right" || (mouse.button === "left" && mouse.shift))
+        ) {
+          setHoverTarget(target);
+          const targetPath = target.path;
+          const diffFn = gitDiffProvider ?? ((p: string) => fetchGitFileDiff(process.cwd(), p));
+          void diffFn(targetPath).then((res) => {
+            if (unmountedRef.current) return;
+            setPreviewModalState({
+              title: `Diff: ${res.title}`,
+              subtitle: res.isDiff ? "git diff preview" : "file status",
+              lines: res.diffText.split("\n"),
+              isDiff: res.isDiff,
+              scrollOffset: 0,
+            });
+            setModal("preview");
+          });
           return;
         }
 
@@ -2061,9 +2629,11 @@ export function App({
     const promptH = layoutMetricsRef.current.promptHeight;
     const acH = autocomplete ? layoutMetricsRef.current.acHeight : 0;
     const permH = activePermission ? layoutMetricsRef.current.permHeight : 0;
+    const queueH = queuedPrompts.length > 0 ? layoutMetricsRef.current.queueHeight : 0;
+    const findH = findActive ? layoutMetricsRef.current.findHeight : 0;
     const pfOffset = preflightMissing ? layoutMetricsRef.current.preflightHeight : 0;
 
-    // 3a. PromptBox footer hit-test (works on both Home and Session screens)
+    // 3a. PromptBox footer & input paste-chip hit-test (works on both Home and Session screens)
     const activePromptWidth = isHomeNow ? homePromptWidth : Math.max(18, Math.min(LAYOUT.HOME_PROMPT_MAX_WIDTH, composerWidthNow));
     const promptLeftX = isHomeNow ? Math.floor((size.cols - activePromptWidth) / 2) : padXNow;
     let promptBottomRow = bodyHeight - 1; // 1-based bottom row of PromptBox
@@ -2074,6 +2644,54 @@ export function App({
       const centerContentH = logoH + 1 + (acH > 0 ? acH + 1 : 0) + 1 + promptH;
       const contentStartY = Math.max(0, Math.floor((bodyHeight - centerContentH) / 2));
       promptBottomRow = pfOffset + contentStartY + centerContentH;
+    }
+
+    // Click inside PromptBox text rows to inspect a `[Pasted N lines]` chip
+    if (
+      mouse.action === "down" &&
+      mouse.button === "left" &&
+      pasteBlocksRef.current.length > 0
+    ) {
+      const promptTopRow = promptBottomRow - promptH + 1;
+      const inputStartRow = promptTopRow + 1; // paddingTop={1}
+      const inputEndRow = promptBottomRow - 2; // exclude bottom cap & footer
+      if (mouse.y >= inputStartRow && mouse.y <= inputEndRow) {
+        const padInputX = size.cols < 44 ? 1 : 2;
+        const innerW = Math.max(8, activePromptWidth - 1 - padInputX * 2);
+        const colIdx = mouse.x - 1 - promptLeftX - 1 - padInputX;
+        const rowIdx = mouse.y - inputStartRow;
+        const hitBlock = findPasteBlockAtVisualPos({
+          value: input,
+          cursorPos,
+          innerWidth: innerW,
+          maxVisibleLines: 6,
+          cursorGlyph: !shellFocused ? (mono ? "_" : "\u258f") : "",
+          mono,
+          rowIndex: rowIdx,
+          colIndex: colIdx,
+          blocks: pasteBlocksRef.current,
+        });
+        if (hitBlock) {
+          openPastePreviewModal(hitBlock);
+          return;
+        }
+      }
+    }
+
+    // Click Queued (N) chip directly above PromptBox to pop latest queued prompt back
+    if (
+      !isHomeNow &&
+      queuedPrompts.length > 0 &&
+      queueH > 0 &&
+      mouse.action === "down" &&
+      mouse.button === "left"
+    ) {
+      const queueBottom1Based = promptBottomRow - promptH - acH - findH;
+      const queueTop1Based = queueBottom1Based - queueH + 1;
+      if (mouse.y >= queueTop1Based && mouse.y <= queueBottom1Based && mouse.x >= padXNow + 1 && mouse.x <= mainWidth - padXNow) {
+        popLatestQueuedPrompt();
+        return;
+      }
     }
 
     const footerRow1Based = promptBottomRow;
@@ -2132,10 +2750,14 @@ export function App({
         if (item) {
           if (item.kind === "command") {
             setInputWithCursor("");
-            if (!isBusy) void handleSubmit(item.insertText);
+            void handleSubmit(item.insertText);
+          } else if (item.kind === "arg") {
+            const completed = applyAutocompleteItem(input, autocomplete, item);
+            setInputWithCursor("");
+            void handleSubmit(completed);
           } else {
             const next = applyAutocompleteItem(input, autocomplete, item);
-            setInputWithCursor(next);
+            applyComposerEdit(next, [...next].length);
           }
         }
         return;
@@ -2144,9 +2766,9 @@ export function App({
       setHoveredAcIdx(null);
     }
 
-    // 3c. PermissionDock mouse hit-test (Session screen, above Autocomplete/PromptBox)
+    // 3c. PermissionDock mouse hit-test (Session screen, above Autocomplete/Find/Queue/PromptBox)
     if (!isHomeNow && activePermission && permH > 0) {
-      const permBottom1Based = promptBottomRow - promptH - acH;
+      const permBottom1Based = promptBottomRow - promptH - acH - findH - queueH;
       const permTop1Based = permBottom1Based - permH + 1;
       const permLocalX = mouse.x - 1 - padXNow;
       const permLocalY = mouse.y - permTop1Based;
@@ -2172,14 +2794,14 @@ export function App({
       setHoveredPermIdx(null);
     }
 
-    // 3d. Transcript wheel, scrollbar click, jump-to-bottom pill, diff expand & thinking chip clicks
+    // 3d. Transcript wheel, scrollbar click, jump-to-bottom pill, code-block copy badge, diff expand & thinking chip clicks
     if (mouse.action === "wheelUp") {
-      setTranscriptScroll((prev) => Math.min(maxScrollRef.current, prev + 3));
+      setTranscriptScroll((prev) => Math.min(maxScrollRef.current, prev + scrollStep));
       return;
     }
     if (mouse.action === "wheelDown") {
       setTranscriptScroll((prev) => {
-        const next = Math.max(0, Math.min(maxScrollRef.current, prev) - 3);
+        const next = Math.max(0, Math.min(maxScrollRef.current, prev) - scrollStep);
         if (next === 0) setHasUnreadBelow(false);
         return next;
       });
@@ -2222,9 +2844,40 @@ export function App({
         return;
       }
 
-      // Hit-test clickable diff expand/collapse footers and `▸ Thinking · Ctrl+O` chips
+      // Hit-test clickable `[#N copy]` code badges, diff expand/collapse footers, and `▸ Thinking · Ctrl+O` chips
       if (mouse.y >= vpTop1Based && mouse.y <= vpBottom1Based) {
         const contentY = (mouse.y - vpTop1Based) + Math.max(0, maxScrollRef.current - transcriptScrollRef.current);
+        const col0 = mouse.x - 1;
+        let hitCodeIdx: number | null = null;
+        for (const chb of codeHeaderBoundsRef.current) {
+          if (contentY === chb.top && col0 >= chb.badgeStartCol && col0 < chb.badgeEndCol) {
+            hitCodeIdx = chb.codeIndex;
+            break;
+          }
+        }
+        if (hitCodeIdx !== null) {
+          if (mouse.action === "move") {
+            setHoveredCodeIndex(hitCodeIdx);
+            setHoveredDiffId(null);
+            return;
+          }
+          if (mouse.action === "down" && mouse.button === "left") {
+            const block = extractCodeBlockByIndex(messages, hitCodeIdx);
+            if (block) {
+              const res = clipboardWriter(block.code);
+              if (res.ok) {
+                const tag = block.lang ? ` (${block.lang})` : "";
+                showNotice(`Copied code block #${block.index} (${block.lineCount} lines${tag})`, "Copy");
+              } else {
+                showNotice(res.error ?? "Clipboard copy failed", "Copy");
+              }
+            }
+            return;
+          }
+        } else if (mouse.action === "move") {
+          setHoveredCodeIndex(null);
+        }
+
         const bounds = layoutMetricsRef.current.entryBounds;
         let hitDiff: string | null = null;
         let hitThinking = false;
@@ -2252,6 +2905,7 @@ export function App({
         }
       } else if (mouse.action === "move") {
         setHoveredDiffId(null);
+        setHoveredCodeIndex(null);
       }
     }
 
@@ -2284,9 +2938,7 @@ export function App({
         showNotice(`Collapsed ${block.lineCount} pasted lines (expanded on send)`);
       }
       const next = insertTextAtCursor(input, cursorPos, insertText);
-      setInput(next.value);
-      setCursorPos(next.cursor);
-      historyCursorRef.current = null;
+      applyComposerEdit(next.value, next.cursor);
     },
     { isActive: isRawModeSupported },
   );
@@ -2353,10 +3005,73 @@ export function App({
       return;
     }
 
-    // 2. Modal Picker active
+    // 2. Modal active
     if (modal !== "none") {
+      if (modal === "keys") {
+        if (key.escape) {
+          closeModal();
+          return;
+        }
+        if (key.upArrow) {
+          setKeysModalScroll((prev) => Math.max(0, prev - 1));
+          return;
+        }
+        if (key.downArrow) {
+          setKeysModalScroll((prev) => prev + 1);
+          return;
+        }
+        if (key.pageUp) {
+          setKeysModalScroll((prev) => Math.max(0, prev - 6));
+          return;
+        }
+        if (key.pageDown) {
+          setKeysModalScroll((prev) => prev + 6);
+          return;
+        }
+        return;
+      }
+      if (modal === "preview") {
+        if (key.escape) {
+          closeModal();
+          return;
+        }
+        if (key.upArrow) {
+          setPreviewModalState((prev) =>
+            prev ? { ...prev, scrollOffset: Math.max(0, prev.scrollOffset - 1) } : null,
+          );
+          return;
+        }
+        if (key.downArrow) {
+          setPreviewModalState((prev) =>
+            prev ? { ...prev, scrollOffset: prev.scrollOffset + 1 } : null,
+          );
+          return;
+        }
+        if (key.pageUp) {
+          setPreviewModalState((prev) =>
+            prev ? { ...prev, scrollOffset: Math.max(0, prev.scrollOffset - 6) } : null,
+          );
+          return;
+        }
+        if (key.pageDown) {
+          setPreviewModalState((prev) =>
+            prev ? { ...prev, scrollOffset: prev.scrollOffset + 6 } : null,
+          );
+          return;
+        }
+        if ((ch === "e" || ch === "E") && previewModalState?.pasteBlock) {
+          const targetBlock = previewModalState.pasteBlock;
+          const expandedEdit = expandSinglePasteBlock(input, targetBlock);
+          pasteBlocksRef.current = pasteBlocksRef.current.filter((b) => b.token !== targetBlock.token);
+          applyComposerEdit(expandedEdit.value, expandedEdit.cursor);
+          closeModal();
+          showNotice(`Expanded ${targetBlock.token}`);
+          return;
+        }
+        return;
+      }
       if (key.escape) {
-        setModal("none");
+        closeModal();
         return;
       }
       if (key.upArrow) {
@@ -2382,9 +3097,141 @@ export function App({
       return;
     }
 
+    // Inline Transcript Search Bar (Ctrl+F / /find)
+    if (findActive) {
+      if (key.escape) {
+        setFindActive(false);
+        setFindInputFocused(false);
+        setFindQuery("");
+        setFindMatchIndex(0);
+        return;
+      }
+      const jumpMatch = (delta: -1 | 1) => {
+        if (findMatches.length === 0) return;
+        const nextIdx = (findMatchIndex + delta + findMatches.length) % findMatches.length;
+        setFindMatchIndex(nextIdx);
+        scrollToMessageId(findMatches[nextIdx].messageId);
+      };
+      if (key.ctrl && ch === "f") {
+        setFindInputFocused(true);
+        return;
+      }
+      if (findInputFocused) {
+        if (key.return) {
+          setFindInputFocused(false);
+          if (findMatches.length > 0) {
+            const safeIdx = Math.max(0, Math.min(findMatches.length - 1, findMatchIndex));
+            scrollToMessageId(findMatches[safeIdx].messageId);
+          }
+          return;
+        }
+        if (key.downArrow) {
+          jumpMatch(1);
+          return;
+        }
+        if (key.upArrow) {
+          jumpMatch(-1);
+          return;
+        }
+        if (key.backspace || key.delete) {
+          setFindQuery((prev) => prev.slice(0, -1));
+          setFindMatchIndex(0);
+          return;
+        }
+        if (!key.ctrl && !key.meta && ch) {
+          setFindQuery((prev) => prev + ch);
+          setFindMatchIndex(0);
+          return;
+        }
+        return;
+      }
+      // Search bar open & unfocused (navigation mode)
+      if (ch === "/") {
+        setFindInputFocused(true);
+        return;
+      }
+      if ((key.return && key.shift) || ch === "N" || key.upArrow) {
+        jumpMatch(-1);
+        return;
+      }
+      if (key.return || ch === "n" || key.downArrow) {
+        jumpMatch(1);
+        return;
+      }
+    }
+
     // Global shortcuts
     if (key.ctrl && ch === "p") {
       openModal("command");
+      return;
+    }
+    if (key.ctrl && ch === "r") {
+      openModal("history");
+      return;
+    }
+    if (key.ctrl && ch === "f") {
+      setFindActive(true);
+      setFindInputFocused(true);
+      return;
+    }
+    if (key.ctrl && ch === "g") {
+      launchExternalEditor(input);
+      return;
+    }
+    if (key.ctrl && ch === "z") {
+      const undone = undoComposer(undoStackRef.current, { value: input, cursor: cursorPos });
+      if (undone) {
+        undoStackRef.current = undone.stack;
+        setInput(undone.state.value);
+        setCursorPos(undone.state.cursor);
+      }
+      return;
+    }
+    if (key.ctrl && ch === "y") {
+      const redone = redoComposer(undoStackRef.current, { value: input, cursor: cursorPos });
+      if (redone) {
+        undoStackRef.current = redone.stack;
+        setInput(redone.state.value);
+        setCursorPos(redone.state.cursor);
+      }
+      return;
+    }
+    if (key.ctrl && key.upArrow) {
+      const scrollTopNow = Math.max(0, maxScrollRef.current - transcriptScrollRef.current);
+      const bounds = layoutMetricsRef.current.entryBounds;
+      let currentMsgIdx = messages.length;
+      for (let i = 0; i < bounds.length; i++) {
+        if (bounds[i].top + bounds[i].height > scrollTopNow + 1) {
+          currentMsgIdx = i;
+          break;
+        }
+      }
+      const prevIdx = findAdjacentUserTurn(messages, currentMsgIdx, -1);
+      if (prevIdx !== null && messages[prevIdx]) {
+        scrollToMessageId(messages[prevIdx].id);
+      }
+      return;
+    }
+    if (key.ctrl && key.downArrow) {
+      const scrollTopNow = Math.max(0, maxScrollRef.current - transcriptScrollRef.current);
+      const bounds = layoutMetricsRef.current.entryBounds;
+      let currentMsgIdx = -1;
+      for (let i = 0; i < bounds.length; i++) {
+        if (bounds[i].top >= scrollTopNow) {
+          currentMsgIdx = i;
+          break;
+        }
+      }
+      const nextIdx = findAdjacentUserTurn(messages, currentMsgIdx, 1);
+      if (nextIdx !== null && messages[nextIdx]) {
+        scrollToMessageId(messages[nextIdx].id);
+      } else if (transcriptScrollRef.current > 0) {
+        resetTranscriptScrollToBottom();
+      }
+      return;
+    }
+    if (key.meta && key.upArrow && queuedPromptsRef.current.length > 0) {
+      popLatestQueuedPrompt();
       return;
     }
     if (key.ctrl && ch === "b") {
@@ -2479,11 +3326,16 @@ export function App({
         }
       }
       if (key.return && autocomplete.trigger === "/") {
-        const exactMatch = allCommands.some((c) => c.name === input.trim());
         const item = autocomplete.items[acIndex] ?? autocomplete.items[0];
+        if (item?.kind === "arg") {
+          const completed = applyAutocompleteItem(input, autocomplete, item);
+          void handleSubmit(completed);
+          return;
+        }
+        const exactMatch = allCommands.some((c) => c.name === input.trim());
         if (!exactMatch && item) {
           const completed = applyAutocompleteItem(input, autocomplete, item);
-          if (!isBusy) void handleSubmit(completed);
+          void handleSubmit(completed);
           return;
         }
       }
@@ -2535,9 +3387,7 @@ export function App({
       ch === "[27;2;13~"
     ) {
       const next = insertTextAtCursor(input, cursorPos, "\n");
-      setInput(next.value);
-      setCursorPos(next.cursor);
-      historyCursorRef.current = null;
+      applyComposerEdit(next.value, next.cursor);
       return;
     }
     // Word navigation: Ctrl+Left / Alt+Left & Ctrl+Right / Alt+Right
@@ -2552,18 +3402,13 @@ export function App({
     // Word delete: Ctrl+W, Ctrl+Backspace, Alt+Backspace
     if ((key.ctrl && ch === "w") || ((key.backspace || key.delete) && (key.ctrl || key.meta))) {
       const next = deleteWordBackward(input, cursorPos);
-      setInput(next.value);
-      setCursorPos(next.cursor);
-      historyCursorRef.current = null;
+      applyComposerEdit(next.value, next.cursor);
       return;
     }
     // Clear current line up to cursor: Ctrl+U
     if (key.ctrl && ch === "u") {
       const next = clearCurrentLine(input, cursorPos);
-      setInput(next.value);
-      setCursorPos(next.cursor);
-      if (next.value.length === 0) pasteBlocksRef.current = [];
-      historyCursorRef.current = null;
+      applyComposerEdit(next.value, next.cursor);
       return;
     }
     // Up/Down: move vertically inside multi-line prompt first; at top/bottom edge recall history
@@ -2628,22 +3473,17 @@ export function App({
       return;
     }
     if (key.return) {
-      if (!isBusy) void handleSubmit(input);
+      void handleSubmit(input);
       return;
     }
     if (key.backspace || key.delete) {
       const next = deleteBackwardChar(input, cursorPos, pasteBlocksRef.current);
-      setInput(next.value);
-      setCursorPos(next.cursor);
-      if (next.value.length === 0) pasteBlocksRef.current = [];
-      historyCursorRef.current = null;
+      applyComposerEdit(next.value, next.cursor);
       return;
     }
     if (!key.ctrl && !key.meta && ch) {
       const next = insertTextAtCursor(input, cursorPos, ch);
-      setInput(next.value);
-      setCursorPos(next.cursor);
-      historyCursorRef.current = null;
+      applyComposerEdit(next.value, next.cursor);
     }
   }, { isActive: isRawModeSupported });
 
@@ -2674,6 +3514,36 @@ export function App({
     else messageRefs.current.delete(id);
   };
 
+  // Precompute 1-based starting code-block index per assistant message so badges are globally numbered
+  const activeHighlightQuery = findActive && findQuery.trim() ? findQuery.trim() : undefined;
+  const searchHighlightStyle = {
+    fg: bgBase,
+    bg: (theme.hue.orange["400"] ?? accentColor) as string,
+  };
+  const codeBlockStartByMsgId = useMemo(() => {
+    const map = new Map<string, number>();
+    let counter = 1;
+    for (const m of messages) {
+      if (m.role !== "assistant" || !m.text) continue;
+      map.set(m.id, counter);
+      const blocks = parseMarkdown(m.text);
+      for (const b of blocks) {
+        if (b.type === "code") counter += 1;
+      }
+    }
+    return map;
+  }, [messages]);
+  const liveCodeBlockStart = useMemo(() => {
+    let counter = 1;
+    for (const m of messages) {
+      if (m.role !== "assistant" || !m.text) continue;
+      for (const b of parseMarkdown(m.text)) {
+        if (b.type === "code") counter += 1;
+      }
+    }
+    return counter;
+  }, [messages]);
+
   const renderMessage = (entry: ChatEntry, contentWidth: number) => {
     const safeW = Math.max(20, contentWidth);
     if (entry.role === "divider") {
@@ -2690,7 +3560,6 @@ export function App({
       );
     }
     if (entry.role === "user") {
-      const content = mono ? monoSanitize(entry.text) : entry.text;
       return (
         <Box
           key={entry.id}
@@ -2709,8 +3578,14 @@ export function App({
           paddingX={2}
           marginBottom={1}
         >
-          <Text color={mono ? undefined : textBase} wrap="wrap">
-            {content}
+          <Text wrap="wrap">
+            {renderHighlightedSegments(
+              entry.text,
+              activeHighlightQuery,
+              { color: textBase, backgroundColor: bgRaised },
+              searchHighlightStyle,
+              mono,
+            )}
           </Text>
         </Box>
       );
@@ -2776,6 +3651,7 @@ export function App({
             mode={diffMode}
             theme={theme}
             mono={mono}
+            maxLines={diffMaxLines}
             expanded={expandedDiffIds.has(entry.id)}
             hoveredExpand={hoveredDiffId === entry.id}
           />
@@ -2785,8 +3661,14 @@ export function App({
     if (entry.role === "error") {
       return (
         <Box key={entry.id} ref={bindMessageRef(entry.id)} marginBottom={1} paddingLeft={1}>
-          <Text color={mono ? undefined : theme.text.feedback.error.base} wrap="wrap">
-            {`${mono ? "!" : ICONS.failed} ${mono ? monoSanitize(entry.text) : entry.text}`}
+          <Text wrap="wrap">
+            {renderHighlightedSegments(
+              `${mono ? "!" : ICONS.failed} ${entry.text}`,
+              activeHighlightQuery,
+              { color: theme.text.feedback.error.base },
+              searchHighlightStyle,
+              mono,
+            )}
           </Text>
         </Box>
       );
@@ -2794,8 +3676,14 @@ export function App({
     if (entry.role === "system") {
       return (
         <Box key={entry.id} ref={bindMessageRef(entry.id)} marginBottom={1} paddingLeft={1}>
-          <Text color={mono ? undefined : textMuted} wrap="wrap">
-            {mono ? monoSanitize(entry.text) : entry.text}
+          <Text wrap="wrap">
+            {renderHighlightedSegments(
+              entry.text,
+              activeHighlightQuery,
+              { color: textMuted },
+              searchHighlightStyle,
+              mono,
+            )}
           </Text>
         </Box>
       );
@@ -2809,7 +3697,20 @@ export function App({
         flexDirection="column"
       >
         {entry.text ? (
-          <MarkdownView content={entry.text} maxWidth={safeW - 2} theme={theme} mono={mono} />
+          <MarkdownView
+            content={entry.text}
+            maxWidth={safeW - 2}
+            theme={theme}
+            mono={mono}
+            codeBlockStartIndex={codeBlockStartByMsgId.get(entry.id) ?? 1}
+            hoveredCodeIndex={hoveredCodeIndex}
+            highlightQuery={activeHighlightQuery}
+            onBlockRef={(bIdx, el) => {
+              const key = `${entry.id}:${bIdx}`;
+              if (el) blockRefs.current.set(key, el);
+              else blockRefs.current.delete(key);
+            }}
+          />
         ) : (
           <Text color={mono ? undefined : textMuted}>{mono ? "..." : "\u25aa ..."}</Text>
         )}
@@ -2843,7 +3744,15 @@ export function App({
         ) : null}
         {streamingAssistant ? (
           <Box paddingLeft={1} flexDirection="column">
-            <MarkdownView content={streamingAssistant} maxWidth={safeW - 2} theme={theme} mono={mono} />
+            <MarkdownView
+              content={streamingAssistant}
+              maxWidth={safeW - 2}
+              theme={theme}
+              mono={mono}
+              codeBlockStartIndex={liveCodeBlockStart}
+              hoveredCodeIndex={hoveredCodeIndex}
+              highlightQuery={activeHighlightQuery}
+            />
           </Box>
         ) : isBusy ? (
           <Box paddingLeft={1}>
@@ -2888,9 +3797,15 @@ export function App({
           : { contentHeight, viewportHeight },
       );
 
-      // Measure per-entry vertical bounds (paddingTop={1} inside content box)
+      // Measure per-entry vertical bounds (paddingTop={1} inside content box) and code-block header badges
       const bounds: Array<{ id: string; role: ChatEntry["role"]; top: number; height: number }> = [];
+      const codeHeaders: Array<{ codeIndex: number; top: number; badgeStartCol: number; badgeEndCol: number }> = [];
+      const padXLocal = size.cols < 44 ? 1 : 2;
+      const composerWLocal = Math.max(20, mainWidth - padXLocal * 2);
+      const vpWLocal = Math.max(20, composerWLocal - (maxScrollRef.current > 0 ? 1 : 0));
+      const codeBoxSafeW = Math.max(16, vpWLocal - 2);
       let yCursor = 1;
+      let codeIdx = 1;
       for (const m of visibleTranscriptMessages) {
         const el = messageRefs.current.get(m.id);
         if (!el) continue;
@@ -2898,12 +3813,40 @@ export function App({
         const marginBottom = m.role === "tool" ? 0 : m.role === "divider" ? 2 : 1;
         const top = m.role === "divider" ? yCursor + 1 : yCursor;
         bounds.push({ id: m.id, role: m.role, top, height: h });
+
+        if (m.role === "assistant" && m.text) {
+          const parsedBlocks = parseMarkdown(m.text);
+          let bY = top;
+          for (let bIdx = 0; bIdx < parsedBlocks.length; bIdx++) {
+            const blk = parsedBlocks[bIdx];
+            if (bIdx > 0 && blk.type === "heading") bY += 1;
+            if (blk.type === "code") {
+              const badge = `[#${codeIdx} copy]`;
+              const badgeEndCol = padXLocal + 1 + codeBoxSafeW - 1;
+              const badgeStartCol = Math.max(padXLocal + 1, badgeEndCol - badge.length);
+              codeHeaders.push({
+                codeIndex: codeIdx,
+                top: bY,
+                badgeStartCol,
+                badgeEndCol,
+              });
+              codeIdx += 1;
+            }
+            const bel = blockRefs.current.get(`${m.id}:${bIdx}`);
+            if (bel) {
+              bY += measureElement(bel).height;
+            }
+          }
+        }
+
         yCursor += h + marginBottom;
       }
       layoutMetricsRef.current.entryBounds = bounds;
+      codeHeaderBoundsRef.current = codeHeaders;
     } else {
       prevContentHeightRef.current = 0;
       layoutMetricsRef.current.entryBounds = [];
+      codeHeaderBoundsRef.current = [];
     }
 
     if (promptBoxRef.current) {
@@ -2914,6 +3857,12 @@ export function App({
       : 0;
     layoutMetricsRef.current.acHeight = autocompleteRef.current
       ? measureElement(autocompleteRef.current).height
+      : 0;
+    layoutMetricsRef.current.queueHeight = queueChipRef.current
+      ? measureElement(queueChipRef.current).height
+      : 0;
+    layoutMetricsRef.current.findHeight = findBarRef.current
+      ? measureElement(findBarRef.current).height
       : 0;
     layoutMetricsRef.current.preflightHeight = preflightBannerRef.current
       ? measureElement(preflightBannerRef.current).height
@@ -2940,8 +3889,93 @@ export function App({
     }
   }, [maxScroll, transcriptScroll, hasUnreadBelow]);
 
+  const renderQueuedChip = (maxWidth: number) => {
+    if (queuedPrompts.length === 0) return null;
+    const sep = mono ? "-" : "\u00b7";
+    const latest = queuedPrompts[queuedPrompts.length - 1].replace(/\s+/g, " ").trim();
+    const previewLimit = Math.max(8, maxWidth - 36);
+    const preview = latest.length > previewLimit ? `${latest.slice(0, previewLimit - 3)}...` : latest;
+    const label = `Queued (${queuedPrompts.length}): "${preview}" ${sep} Alt+Up edit`;
+    return (
+      <Box ref={queueChipRef} flexShrink={0} paddingX={1} backgroundColor={mono ? undefined : bgRaised}>
+        <Text color={mono ? undefined : accentColor} wrap="truncate-end">
+          {mono ? monoSanitize(label) : label}
+        </Text>
+      </Box>
+    );
+  };
+
+  const renderFindBar = (maxWidth: number) => {
+    if (!findActive) return null;
+    const sep = mono ? "-" : "\u00b7";
+    const countLabel =
+      !findQuery.trim()
+        ? "type query"
+        : findMatches.length === 0
+          ? "0 matches"
+          : `${Math.min(findMatchIndex + 1, findMatches.length)}/${findMatches.length}`;
+    const cursor = findInputFocused ? (mono ? "_" : "\u258f") : "";
+    const hint = `Enter/n next ${sep} N prev ${sep} Esc close`;
+    return (
+      <Box
+        ref={findBarRef}
+        flexShrink={0}
+        width={maxWidth}
+        flexDirection="row"
+        justifyContent="space-between"
+        paddingX={1}
+        backgroundColor={mono ? undefined : bgRaisedHigh}
+      >
+        <Text color={mono ? undefined : textBase} wrap="truncate-end">
+          {`Find: ${mono ? monoSanitize(findQuery) : findQuery}${cursor}  `}
+          <Text color={mono ? undefined : findMatches.length > 0 ? accentColor : textMuted}>
+            {`[${countLabel}]`}
+          </Text>
+        </Text>
+        {maxWidth >= 56 ? (
+          <Text color={mono ? undefined : textMuted}>{hint}</Text>
+        ) : null}
+      </Box>
+    );
+  };
+
   const renderModalPicker = (inline: boolean) => {
     if (modal === "none") return null;
+    if (modal === "keys") {
+      return (
+        <ShortcutsModal
+          inline={inline}
+          terminalWidth={size.cols}
+          terminalHeight={size.rows}
+          dialogTheme={dialogTheme}
+          accentColor={accentColor}
+          scrollOffset={keysModalScroll}
+          mono={mono}
+        />
+      );
+    }
+    if (modal === "preview" && previewModalState) {
+      const sep = mono ? "-" : "\u00b7";
+      const footerHint = previewModalState.pasteBlock
+        ? `e expand inline ${sep} Up/Down/PgUp/PgDn scroll ${sep} esc close`
+        : undefined;
+      return (
+        <PreviewModal
+          inline={inline}
+          title={previewModalState.title}
+          subtitle={previewModalState.subtitle}
+          lines={previewModalState.lines}
+          isDiff={previewModalState.isDiff}
+          scrollOffset={previewModalState.scrollOffset}
+          terminalWidth={size.cols}
+          terminalHeight={size.rows}
+          dialogTheme={dialogTheme}
+          theme={theme}
+          mono={mono}
+          footerHint={footerHint}
+        />
+      );
+    }
     return (
       <ModalPicker
         inline={inline}
@@ -2954,14 +3988,16 @@ export function App({
                 ? "Reasoning Effort"
                 : modal === "theme"
                   ? `Themes (${listAvailableThemes(customThemes).length})`
-                  : "Session History (agy conversations)"
+                  : modal === "history"
+                    ? "Prompt History (Ctrl+R)"
+                    : "Session History (agy conversations)"
         }
         subtitle={
           modal === "theme"
-            ? `Current: ${themeName} (${themeMode}) — use /dark or /light to toggle tone`
+            ? `Current: ${themeName} (${themeMode}) — live preview (Enter save, Esc revert)`
             : undefined
         }
-        size={modal === "sessions" ? "large" : "medium"}
+        size={modal === "sessions" || modal === "history" ? "large" : "medium"}
         query={modalQuery}
         options={modalOptions}
         selectedIndex={modalIndex}
@@ -3029,6 +4065,8 @@ export function App({
             mono={mono}
           />
         ) : null}
+        {renderQueuedChip(size.cols)}
+        {renderFindBar(size.cols)}
         {autocomplete ? (
           <AutocompletePopover
             state={autocomplete}
@@ -3227,6 +4265,8 @@ export function App({
                 />
               </Box>
             ) : null}
+            {renderQueuedChip(composerWidth)}
+            {renderFindBar(composerWidth)}
             {autocomplete ? (
               <Box ref={autocompleteRef} flexShrink={0}>
                 <AutocompletePopover
@@ -3316,8 +4356,12 @@ export function App({
       {(() => {
         const footerBudget = Math.max(12, size.cols - padX * 2);
         const sep = mono ? "-" : "\u00b7";
-        const rightMetaRaw = `${themeName} ${sep} ${transportLabel} ${sep} ${diffMode} diff`;
+        const updatePart = updateHint ? ` ${sep} ${updateHint}` : "";
+        const rightMetaRaw = `${themeName} ${sep} ${transportLabel} ${sep} ${diffMode} diff${updatePart}`;
         const rightMeta = mono ? monoSanitize(rightMetaRaw) : rightMetaRaw;
+        const gitPill = gitStatus
+          ? `${mono ? "git:" : "\u2387 "}${mono ? monoSanitize(gitStatus.branch) : gitStatus.branch}${gitStatus.dirtyCount > 0 ? ` *${gitStatus.dirtyCount}` : ""}`
+          : "";
         const cwdRaw = mono ? monoSanitize(process.cwd()) : process.cwd();
         const maxLeft = Math.max(0, footerBudget - rightMeta.length - 2);
         const clipFooter = (s: string, max: number) => {
@@ -3326,7 +4370,8 @@ export function App({
           if (max <= 3) return s.slice(0, max);
           return s.slice(0, max - 3) + "...";
         };
-        const leftText = clipFooter(cwdRaw, maxLeft);
+        const leftRaw = gitPill ? `${gitPill} ${sep} ${cwdRaw}` : cwdRaw;
+        const leftText = clipFooter(leftRaw, maxLeft);
         const rightText = clipFooter(rightMeta, footerBudget);
         return (
           <Box

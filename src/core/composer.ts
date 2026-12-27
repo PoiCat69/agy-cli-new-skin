@@ -1,8 +1,15 @@
 // composer.ts
-// Pure Unicode code-point-safe multi-line composer editing, wrapping & smart paste helpers
+// Pure Unicode code-point-safe multi-line composer editing, wrapping, undo/redo, smart paste & $EDITOR helpers
 
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { stripModelEffortLabel } from "./agy-bridge.ts";
 import { monoSanitize } from "./frontend-modes.ts";
+
+const SGR_MOUSE_ENABLE = "\x1b[?1000h\x1b[?1003h\x1b[?1006h";
+const SGR_MOUSE_DISABLE = "\x1b[?1006l\x1b[?1003l\x1b[?1000l";
 
 export type PromptFooterTargetKind = "mode" | "model" | "effort" | "commands";
 
@@ -556,5 +563,415 @@ export function computePromptLines(opts: {
     isPlaceholder: false,
     hiddenAbove: clampedStart,
     hiddenBelow: Math.max(0, totalRows - (clampedStart + visible.length)),
+  };
+}
+
+// ============================================================
+// Undo / Redo Stack Helpers (Ctrl+Z / Ctrl+Y)
+// ============================================================
+
+export const MAX_UNDO_SNAPSHOTS = 100;
+
+export interface ComposerSnapshot {
+  value: string;
+  cursor: number;
+}
+
+export interface ComposerUndoStack {
+  past: ComposerSnapshot[];
+  future: ComposerSnapshot[];
+}
+
+export function createUndoStack(): ComposerUndoStack {
+  return { past: [], future: [] };
+}
+
+export function pushUndoSnapshot(
+  stack: ComposerUndoStack,
+  snapshot: ComposerSnapshot,
+): ComposerUndoStack {
+  const top = stack.past[stack.past.length - 1];
+  if (top && top.value === snapshot.value && top.cursor === snapshot.cursor) {
+    return stack;
+  }
+  const past = [...stack.past, snapshot].slice(-MAX_UNDO_SNAPSHOTS);
+  return { past, future: [] };
+}
+
+export function undoComposer(
+  stack: ComposerUndoStack,
+  current: ComposerSnapshot,
+): { stack: ComposerUndoStack; state: ComposerSnapshot } | null {
+  if (stack.past.length === 0) return null;
+  const past = stack.past.slice(0, -1);
+  const previous = stack.past[stack.past.length - 1];
+  const future = [current, ...stack.future].slice(0, MAX_UNDO_SNAPSHOTS);
+  return {
+    stack: { past, future },
+    state: previous,
+  };
+}
+
+export function redoComposer(
+  stack: ComposerUndoStack,
+  current: ComposerSnapshot,
+): { stack: ComposerUndoStack; state: ComposerSnapshot } | null {
+  if (stack.future.length === 0) return null;
+  const next = stack.future[0];
+  const future = stack.future.slice(1);
+  const past = [...stack.past, current].slice(-MAX_UNDO_SNAPSHOTS);
+  return {
+    stack: { past, future },
+    state: next,
+  };
+}
+
+// ============================================================
+// Paste Chip Lookup & Single-Block Expansion
+// ============================================================
+
+/**
+ * Find a `PasteBlock` whose token contains the given code-point `cursor` offset (inclusive).
+ */
+export function findPasteBlockAtCursor(
+  value: string,
+  cursor: number,
+  blocks: PasteBlock[],
+): PasteBlock | null {
+  if (!value || blocks.length === 0) return null;
+  const totalLen = [...value].length;
+  const pos = Math.max(0, Math.min(totalLen, cursor));
+
+  for (const block of blocks) {
+    if (!block.token) continue;
+    const tokenLen = [...block.token].length;
+    let searchFrom = 0;
+    while (searchFrom <= value.length) {
+      const idx = value.indexOf(block.token, searchFrom);
+      if (idx === -1) break;
+      const startCp = [...value.slice(0, idx)].length;
+      const endCp = startCp + tokenLen;
+      if (pos >= startCp && pos <= endCp) {
+        return block;
+      }
+      searchFrom = idx + Math.max(1, block.token.length);
+    }
+  }
+  return null;
+}
+
+/**
+ * Map a clicked visual `(rowIndex, colIndex)` inside the PromptBox input rows
+ * back to a `PasteBlock` if the clicked cell falls inside its `[Pasted N lines]` token.
+ */
+export function findPasteBlockAtVisualPos(opts: {
+  value: string;
+  cursorPos?: number;
+  innerWidth: number;
+  maxVisibleLines?: number;
+  cursorGlyph?: string;
+  mono?: boolean;
+  rowIndex: number;
+  colIndex: number;
+  blocks: PasteBlock[];
+}): PasteBlock | null {
+  if (!opts.value || opts.blocks.length === 0 || opts.rowIndex < 0 || opts.colIndex < 0) {
+    return null;
+  }
+  const innerWidth = Math.max(1, opts.innerWidth);
+  const maxVisibleLines = Math.max(1, opts.maxVisibleLines ?? 6);
+  const cursorGlyph = opts.cursorGlyph ?? "";
+  const mono = opts.mono ?? false;
+  const rawChars = [...opts.value];
+  const rawCursor = Math.max(0, Math.min(rawChars.length, opts.cursorPos ?? rawChars.length));
+  const beforeSafe = mono ? monoSanitize(rawChars.slice(0, rawCursor).join("")) : rawChars.slice(0, rawCursor).join("");
+  const afterSafe = mono ? monoSanitize(rawChars.slice(rawCursor).join("")) : rawChars.slice(rawCursor).join("");
+  const cursorChars = cursorGlyph ? [...cursorGlyph] : [];
+  const beforeChars = [...beforeSafe];
+  const fullChars = [...beforeChars, ...cursorChars, ...[...afterSafe]];
+  const cursorStart = beforeChars.length;
+  const cursorLen = cursorChars.length;
+
+  // Track original code-point index for every visual char (-1 for inserted cursor glyph)
+  const origIndices: number[] = [];
+  for (let i = 0; i < beforeChars.length; i++) origIndices.push(i);
+  for (let i = 0; i < cursorLen; i++) origIndices.push(-1);
+  const afterCount = fullChars.length - beforeChars.length - cursorLen;
+  for (let i = 0; i < afterCount; i++) origIndices.push(rawCursor + i);
+
+  // Build wrapped rows preserving source indices
+  const logicalLines: Array<Array<{ ch: string; orig: number }>> = [[]];
+  let cursorLogicalLine = 0;
+  let cursorLogicalCol = 0;
+  for (let i = 0; i < fullChars.length; i++) {
+    const ch = fullChars[i];
+    if (i === cursorStart) {
+      cursorLogicalLine = logicalLines.length - 1;
+      cursorLogicalCol = logicalLines[cursorLogicalLine].length;
+    }
+    if (ch === "\n") {
+      logicalLines.push([]);
+    } else {
+      logicalLines[logicalLines.length - 1].push({ ch, orig: origIndices[i] });
+    }
+  }
+  if (cursorStart === fullChars.length) {
+    cursorLogicalLine = logicalLines.length - 1;
+    cursorLogicalCol = logicalLines[cursorLogicalLine].length;
+  }
+
+  const wrappedRows: Array<Array<{ ch: string; orig: number }>> = [];
+  let cursorRow = 0;
+  for (let lIdx = 0; lIdx < logicalLines.length; lIdx++) {
+    const lineChars = logicalLines[lIdx];
+    if (lineChars.length === 0) {
+      if (lIdx === cursorLogicalLine) cursorRow = wrappedRows.length;
+      wrappedRows.push([]);
+      continue;
+    }
+    for (let offset = 0; offset < lineChars.length; offset += innerWidth) {
+      const chunk = lineChars.slice(offset, offset + innerWidth);
+      if (
+        lIdx === cursorLogicalLine &&
+        ((cursorLogicalCol >= offset && cursorLogicalCol < offset + innerWidth) ||
+          (cursorLogicalCol === lineChars.length && offset + innerWidth >= lineChars.length))
+      ) {
+        cursorRow = wrappedRows.length;
+      }
+      wrappedRows.push(chunk);
+    }
+  }
+
+  const totalRows = wrappedRows.length;
+  let clampedStart = 0;
+  if (totalRows > maxVisibleLines) {
+    const startRow = Math.max(0, Math.min(cursorRow - maxVisibleLines + 1, totalRows - maxVisibleLines));
+    clampedStart = cursorRow < startRow ? cursorRow : startRow;
+  }
+
+  const targetRow = wrappedRows[clampedStart + opts.rowIndex];
+  if (!targetRow || opts.colIndex >= targetRow.length) return null;
+  const origPos = targetRow[opts.colIndex].orig;
+  if (origPos < 0) return null;
+  return findPasteBlockAtCursor(opts.value, origPos, opts.blocks);
+}
+
+/**
+ * Expand the first occurrence of a single `PasteBlock` token using indexOf + slice
+ * so `$1` / `$$` sequences remain verbatim.
+ */
+export function expandSinglePasteBlock(
+  value: string,
+  block: PasteBlock,
+): { value: string; cursor: number } {
+  if (!block.token) {
+    return { value, cursor: [...value].length };
+  }
+  const idx = value.indexOf(block.token);
+  if (idx === -1) {
+    return { value, cursor: [...value].length };
+  }
+  const before = value.slice(0, idx);
+  const after = value.slice(idx + block.token.length);
+  const expanded = before + block.content + after;
+  const cursor = [...before].length + [...block.content].length;
+  return { value: expanded, cursor };
+}
+
+// ============================================================
+// External Editor Resolution & Runner (Ctrl+G / /edit)
+// ============================================================
+
+export interface ExternalEditorSpec {
+  command: string;
+  args: string[];
+  display: string;
+}
+
+export interface ExternalEditorResult {
+  ok: boolean;
+  text: string;
+  changed: boolean;
+  editor: string;
+  error?: string;
+}
+
+/** Parse a command string (supporting double/single quotes and arguments). */
+export function parseCommandString(raw: string): { command: string; args: string[] } {
+  const parts: string[] = [];
+  let current = "";
+  let quote: '"' | "'" | null = null;
+  const trimmed = raw.trim();
+
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (quote) {
+      if (ch === quote) {
+        quote = null;
+      } else if (ch === "\\" && quote === '"' && i + 1 < trimmed.length && (trimmed[i + 1] === '"' || trimmed[i + 1] === "\\")) {
+        current += trimmed[++i];
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (/\s/.test(ch)) {
+      if (current.length > 0) {
+        parts.push(current);
+        current = "";
+      }
+    } else {
+      current += ch;
+    }
+  }
+  if (current.length > 0) {
+    parts.push(current);
+  }
+  return {
+    command: parts[0] ?? "",
+    args: parts.slice(1),
+  };
+}
+
+function defaultHasCommand(cmd: string, platform: NodeJS.Platform): boolean {
+  try {
+    const checker = platform === "win32" ? "where" : "which";
+    const res = spawnSync(checker, [cmd], {
+      stdio: "ignore",
+      windowsHide: true,
+      timeout: 1500,
+    });
+    return res.status === 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolve the external editor command:
+ * `$VISUAL` -> `$EDITOR` -> `code --wait` (if on PATH) -> `notepad.exe` (win32) / `vi` (POSIX).
+ */
+export function resolveExternalEditorCommand(opts?: {
+  env?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
+  hasCommand?: (cmd: string) => boolean;
+}): ExternalEditorSpec {
+  const env = opts?.env ?? process.env;
+  const platform = opts?.platform ?? process.platform;
+  const hasCommand = opts?.hasCommand ?? ((cmd: string) => defaultHasCommand(cmd, platform));
+
+  const envCandidate = (env.VISUAL?.trim() || env.EDITOR?.trim() || "");
+  if (envCandidate) {
+    const parsed = parseCommandString(envCandidate);
+    if (parsed.command) {
+      return {
+        command: parsed.command,
+        args: parsed.args,
+        display: envCandidate,
+      };
+    }
+  }
+
+  if (hasCommand("code")) {
+    return { command: "code", args: ["--wait"], display: "code --wait" };
+  }
+
+  if (platform === "win32") {
+    return { command: "notepad.exe", args: [], display: "notepad.exe" };
+  }
+  return { command: "vi", args: [], display: "vi" };
+}
+
+/**
+ * Open the prompt text inside an external editor using a temporary `.md` file.
+ * Cleanly suspends and restores alt-screen, SGR mouse tracking, and raw mode.
+ */
+export function openInExternalEditor(
+  initialText: string,
+  opts?: {
+    stdout?: Partial<NodeJS.WriteStream>;
+    stdin?: NodeJS.ReadStream & { setRawMode?: (mode: boolean) => void };
+    useAltScreen?: boolean;
+    mouseEnabled?: boolean;
+    editorSpec?: ExternalEditorSpec;
+  },
+): ExternalEditorResult {
+  const spec = opts?.editorSpec ?? resolveExternalEditorCommand();
+  const stdout = opts?.stdout ?? process.stdout;
+  const stdin = opts?.stdin ?? (process.stdin as NodeJS.ReadStream & { setRawMode?: (mode: boolean) => void });
+  const useAltScreen = opts?.useAltScreen ?? false;
+  const mouseEnabled = opts?.mouseEnabled ?? false;
+  const tmpFile = path.join(os.tmpdir(), `agyui-prompt-${process.pid}-${Date.now()}.md`);
+
+  try {
+    fs.writeFileSync(tmpFile, initialText, "utf8");
+  } catch (err) {
+    return {
+      ok: false,
+      text: initialText,
+      changed: false,
+      editor: spec.display,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+
+  const isTTY = Boolean(stdout?.isTTY);
+  if (isTTY && stdout.write) {
+    if (mouseEnabled) stdout.write(SGR_MOUSE_DISABLE);
+    if (useAltScreen) stdout.write("\x1b[?1049l");
+    stdout.write("\x1b[?25h");
+  }
+  try {
+    stdin?.setRawMode?.(false);
+  } catch {
+    // Ignore if stdin doesn't support raw mode toggle
+  }
+
+  let res: ReturnType<typeof spawnSync>;
+  try {
+    res = spawnSync(spec.command, [...spec.args, tmpFile], {
+      stdio: "inherit",
+      shell: process.platform === "win32" && /\.(cmd|bat)$/i.test(spec.command),
+    });
+  } catch (err) {
+    res = { error: err instanceof Error ? err : new Error(String(err)), status: 1 } as ReturnType<typeof spawnSync>;
+  } finally {
+    if (isTTY && stdout.write) {
+      if (useAltScreen) stdout.write("\x1b[?1049h\x1b[H");
+      if (mouseEnabled) stdout.write(SGR_MOUSE_ENABLE);
+    }
+    try {
+      stdin?.setRawMode?.(true);
+    } catch {
+      // Ignore if stdin doesn't support raw mode toggle
+    }
+  }
+
+  let updated = initialText;
+  try {
+    updated = fs.readFileSync(tmpFile, "utf8").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  } catch {
+    // Keep initial text if temp file couldn't be read back
+  } finally {
+    try {
+      fs.unlinkSync(tmpFile);
+    } catch {
+      // Ignore cleanup errors
+    }
+  }
+
+  const ok = res.status === 0 && !res.error;
+  return {
+    ok,
+    text: ok ? updated : initialText,
+    changed: ok && updated !== initialText,
+    editor: spec.display,
+    error: ok
+      ? undefined
+      : res.error
+        ? res.error.message
+        : `Editor exited with status ${res.status ?? "null"}`,
   };
 }

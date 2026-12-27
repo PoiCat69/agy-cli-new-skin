@@ -6,7 +6,7 @@ export interface AutocompleteItem {
   label: string;
   description?: string;
   insertText: string;
-  kind: "command" | "file";
+  kind: "command" | "file" | "arg";
 }
 
 export interface AutocompleteState {
@@ -21,6 +21,13 @@ export interface SlashCommandEntry {
   name: string;
   description: string;
 }
+
+export interface SlashArgCandidate {
+  value: string;
+  description?: string;
+}
+
+export type SlashArgProviderMap = Record<string, () => SlashArgCandidate[]>;
 
 function fuzzyScore(haystack: string, query: string): number {
   if (!query) return 100;
@@ -44,6 +51,7 @@ export function computeAutocomplete(
   commands: SlashCommandEntry[],
   files: string[],
   maxItems = 8,
+  argProviders?: SlashArgProviderMap,
 ): AutocompleteState | null {
   if (!input) return null;
 
@@ -80,6 +88,48 @@ export function computeAutocomplete(
       replaceEnd: input.length,
       items: ranked,
     };
+  }
+
+  // 1b. Inline slash-command argument autocomplete (e.g. `/theme tok`, `/effort h`, `/diff s`)
+  if (argProviders && !input.includes("\n")) {
+    const argMatch = /^(\/[a-zA-Z0-9_-]+)\s+([^\s\n]*)$/.exec(input);
+    if (argMatch) {
+      const cmd = argMatch[1].toLowerCase();
+      const argQuery = argMatch[2] ?? "";
+      const provider = argProviders[cmd];
+      if (provider) {
+        const candidates = provider();
+        const ranked = candidates
+          .map((cand) => {
+            const score = Math.max(
+              fuzzyScore(cand.value, argQuery),
+              cand.description ? fuzzyScore(cand.description, argQuery) - 80 : -1,
+            );
+            return { cand, score };
+          })
+          .filter((x) => x.score >= 0)
+          .sort((a, b) => b.score - a.score || a.cand.value.localeCompare(b.cand.value))
+          .slice(0, maxItems)
+          .map(
+            ({ cand }): AutocompleteItem => ({
+              id: `arg:${cmd}:${cand.value}`,
+              label: cand.value,
+              description: cand.description,
+              insertText: cand.value,
+              kind: "arg",
+            }),
+          );
+        if (ranked.length > 0) {
+          return {
+            trigger: "/",
+            query: argQuery,
+            replaceStart: input.length - argQuery.length,
+            replaceEnd: input.length,
+            items: ranked,
+          };
+        }
+      }
+    }
   }
 
   // 2. `@` file mention di akhir token saat ini (diawali start-of-string atau whitespace)

@@ -16,6 +16,10 @@ export interface ExtractedCodeBlock {
   lineCount: number;
 }
 
+export interface NumberedCodeBlock extends ExtractedCodeBlock {
+  index: number;
+}
+
 function tryCommand(command: string, args: string[], input: string): ClipboardResult | null {
   try {
     const res = spawnSync(command, args, {
@@ -113,4 +117,37 @@ export function extractLastCodeBlock(
     }
   }
   return null;
+}
+
+/** Collect all fenced code blocks across assistant messages in chronological order with 1-based indices. */
+export function extractAllCodeBlocks(
+  messages: Array<{ role: string; text: string }>,
+): NumberedCodeBlock[] {
+  const result: NumberedCodeBlock[] = [];
+  let index = 1;
+  for (const msg of messages) {
+    if (msg.role !== "assistant" || !msg.text) continue;
+    const blocks = parseMarkdown(msg.text);
+    for (const block of blocks) {
+      if (block.type === "code") {
+        result.push({
+          index: index++,
+          lang: block.lang,
+          code: block.lines.join("\n"),
+          lineCount: block.lines.length,
+        });
+      }
+    }
+  }
+  return result;
+}
+
+/** Extract a specific fenced code block by its 1-based transcript index. */
+export function extractCodeBlockByIndex(
+  messages: Array<{ role: string; text: string }>,
+  index1Based: number,
+): NumberedCodeBlock | null {
+  if (!Number.isInteger(index1Based) || index1Based < 1) return null;
+  const all = extractAllCodeBlocks(messages);
+  return all[index1Based - 1] ?? null;
 }

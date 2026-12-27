@@ -390,6 +390,21 @@ export function hitTestModalPicker(
 
 const SGR_MOUSE_GLOBAL_RE = /\x1b\[<(\d+);(\d+);(\d+)([Mm])/g;
 const INCOMPLETE_SGR_TAIL_RE = /\x1b\[<[0-9;]*$/;
+const F1_KEY_GLOBAL_RE = /\x1b(?:OP|\[11~|\[\[A|\[P)/g;
+
+/**
+ * Extract terminal F1 escape sequences (`\x1bOP`, `\x1b[11~`, `\x1b[[A`, `\x1b[P`)
+ * before Ink v8 strips `f1` as a non-alphanumeric key with no `key.f1` flag.
+ */
+export function extractF1KeyEvents(chunk: string): { passthrough: string; count: number } {
+  let count = 0;
+  F1_KEY_GLOBAL_RE.lastIndex = 0;
+  const passthrough = chunk.replace(F1_KEY_GLOBAL_RE, () => {
+    count += 1;
+    return "";
+  });
+  return { passthrough, count };
+}
 
 /** Hit-test the 0-based X coordinate on the PromptBox footer line. */
 export function hitTestPromptFooter(
@@ -530,12 +545,16 @@ export function extractSgrMouseEvents(
 }
 
 /**
- * Intercept SGR 1006 mouse sequences directly from `stdin.read()` before Ink v8's
- * `handleReadable` drops non-key CSI sequences. Restores original `stdin.read` on cleanup.
+ * Intercept SGR 1006 mouse packets and F1 escape sequences directly from `stdin.read()`
+ * before Ink v8's `handleReadable` drops non-key CSI sequences or strips `f1`.
+ * Restores original `stdin.read` on cleanup.
  */
-export function attachSgrMouseInterceptor(
+export function attachStdinInterceptor(
   stdin: NodeJS.ReadableStream,
-  onMouse: (event: MouseEvent) => void,
+  handlers: {
+    onMouse?: (event: MouseEvent) => void;
+    onF1?: () => void;
+  },
 ): () => void {
   const stream = stdin as { read: (size?: number) => string | Buffer | null };
   const originalRead = stream.read.bind(stdin);
@@ -552,15 +571,29 @@ export function attachSgrMouseInterceptor(
         : Buffer.isBuffer(raw)
           ? raw.toString("utf8")
           : String(raw);
-      const result = extractSgrMouseEvents(text, pending);
-      pending = result.pending;
-      for (const ev of result.events) {
-        onMouse(ev);
+      let passthrough = text;
+
+      if (handlers.onMouse) {
+        const result = extractSgrMouseEvents(passthrough, pending);
+        pending = result.pending;
+        for (const ev of result.events) {
+          handlers.onMouse(ev);
+        }
+        passthrough = result.passthrough;
       }
-      if (result.passthrough.length > 0) {
-        return isStr ? result.passthrough : Buffer.from(result.passthrough, "utf8");
+
+      if (handlers.onF1 && passthrough.length > 0) {
+        const f1 = extractF1KeyEvents(passthrough);
+        for (let i = 0; i < f1.count; i++) {
+          handlers.onF1();
+        }
+        passthrough = f1.passthrough;
       }
-      // Pure mouse chunk — loop to drain any remaining buffered chunks without returning ""
+
+      if (passthrough.length > 0) {
+        return isStr ? passthrough : Buffer.from(passthrough, "utf8");
+      }
+      // Pure mouse/F1 chunk — loop to drain any remaining buffered chunks without returning ""
     }
   };
 
@@ -574,4 +607,15 @@ export function attachSgrMouseInterceptor(
       stream.read = originalRead;
     }
   };
+}
+
+/**
+ * Intercept SGR 1006 mouse sequences directly from `stdin.read()` before Ink v8's
+ * `handleReadable` drops non-key CSI sequences. Restores original `stdin.read` on cleanup.
+ */
+export function attachSgrMouseInterceptor(
+  stdin: NodeJS.ReadableStream,
+  onMouse: (event: MouseEvent) => void,
+): () => void {
+  return attachStdinInterceptor(stdin, { onMouse });
 }

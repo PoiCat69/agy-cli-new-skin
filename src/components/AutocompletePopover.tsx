@@ -30,7 +30,12 @@ export function AutocompletePopover({
   mono = false,
 }: AutocompletePopoverProps) {
   const width = Math.max(24, Math.min(maxWidth, 64));
-  const title = state.trigger === "/" ? "Slash Commands" : "Workspace Files";
+  const title =
+    state.items[0]?.kind === "arg"
+      ? "Command Arguments"
+      : state.trigger === "/"
+        ? "Slash Commands"
+        : "Workspace Files";
 
   return (
     <Box

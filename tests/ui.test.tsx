@@ -1773,3 +1773,369 @@ rl.on("line", (line) => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("UI v0.3: live /theme preview + Esc revert, FIFO queue + Alt+Up pop-back", async () => {
+  // 1. Live /theme preview & Esc revert
+  const io = createInteractiveStreams(100, 26);
+  const inst = render(
+    <App
+      disableAcp
+      disableControlPlane
+      initialThemeName="tokyonight"
+      initialSidebar="hide"
+      initialAnimations={false}
+    />,
+    {
+      stdout: io.stdout as unknown as NodeJS.WriteStream,
+      stdin: io.stdin as unknown as NodeJS.ReadStream,
+      patchConsole: false,
+      exitOnCtrlC: false,
+      interactive: true,
+    },
+  );
+  try {
+    await waitFor(() => io.getAll().includes("tokyonight"));
+    await typeAndEnter(io.stdin, "/theme");
+    await waitFor(() => io.getAll().includes("live preview"));
+
+    io.clear();
+    io.stdin.write("\x1b[B"); // Down arrow previews next theme
+    await waitFor(() => {
+      const text = stripAnsi(io.getAll());
+      return text.includes("Current:") && !text.includes("Current: tokyonight");
+    });
+
+    io.clear();
+    io.stdin.write("\x1b"); // Esc reverts to tokyonight
+    await waitFor(() => stripAnsi(io.getAll()).includes("tokyonight"));
+  } finally {
+    inst.unmount();
+  }
+
+  // 2. FIFO message queueing while busy + Alt+Up pop-back + auto-drain
+  const seenPrompts: string[] = [];
+  const firstTurn: { release: () => void } = { release: () => {} };
+  const controlledFallback = async (prompt: string, _opts: any, onEvent: any) => {
+    seenPrompts.push(prompt);
+    if (seenPrompts.length === 1) {
+      onEvent({ type: "text_delta", text: "working on first..." });
+      await new Promise<void>((resolve) => {
+        firstTurn.release = resolve;
+      });
+    }
+    onEvent({ type: "text_delta", text: `Done: ${prompt}` });
+    onEvent({ type: "turn_done" });
+  };
+
+  const io2 = createInteractiveStreams(100, 26);
+  const inst2 = render(
+    <App
+      disableAcp
+      disableControlPlane
+      initialSidebar="hide"
+      initialAnimations={false}
+      fallbackStreamRunner={controlledFallback}
+    />,
+    {
+      stdout: io2.stdout as unknown as NodeJS.WriteStream,
+      stdin: io2.stdin as unknown as NodeJS.ReadStream,
+      patchConsole: false,
+      exitOnCtrlC: false,
+      interactive: true,
+    },
+  );
+  try {
+    await waitFor(() => io2.getAll().includes("Ask AGY"));
+    await typeAndEnter(io2.stdin, "FIRST");
+    await waitFor(() => io2.getAll().includes("working on first..."));
+
+    await typeAndEnter(io2.stdin, "SECOND");
+    await waitFor(() => io2.getAll().includes("Queued (1)"));
+
+    await typeAndEnter(io2.stdin, "THIRD");
+    await waitFor(() => io2.getAll().includes("Queued (2)"));
+
+    // Alt+Up pops THIRD back into PromptBox
+    io2.clear();
+    io2.stdin.write("\x1b[1;3A");
+    await waitFor(() => {
+      const s = stripAnsi(io2.getAll());
+      return s.includes("Queued (1)") && s.includes("THIRD");
+    });
+
+    // Release FIRST -> SECOND auto-drains
+    firstTurn.release();
+    await waitFor(() => seenPrompts.includes("SECOND"));
+    await waitFor(() => stripAnsi(io2.getAll()).includes("Done: SECOND"));
+  } finally {
+    firstTurn.release();
+    inst2.unmount();
+  }
+});
+
+test("UI v0.3: Ctrl+Z/Y undo-redo, Ctrl+R history modal, slash-arg autocomplete & Ctrl+G editor", async () => {
+  const histDir = fs.mkdtempSync(path.join(os.tmpdir(), "agyui-v03-hist-"));
+  fs.writeFileSync(
+    path.join(histDir, "history.json"),
+    JSON.stringify(["older prompt", "target fuzzy prompt"]),
+    "utf8",
+  );
+  const io = createInteractiveStreams(100, 26);
+  const inst = render(
+    <App
+      disableAcp
+      disableControlPlane
+      historyDir={histDir}
+      initialSidebar="hide"
+      initialAnimations={false}
+      externalEditorRunner={(txt) => ({
+        ok: true,
+        text: `edited:${txt}`,
+        changed: true,
+        editor: "mock-editor",
+      })}
+    />,
+    {
+      stdout: io.stdout as unknown as NodeJS.WriteStream,
+      stdin: io.stdin as unknown as NodeJS.ReadStream,
+      patchConsole: false,
+      exitOnCtrlC: false,
+      interactive: true,
+    },
+  );
+  try {
+    await waitFor(() => io.getAll().includes("Ask AGY"));
+
+    // Type, Ctrl+U clear, Ctrl+Z undo, Ctrl+Y redo
+    for (const c of "hello world") {
+      io.stdin.write(c);
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    await waitFor(() => stripAnsi(io.getAll()).includes("hello world"));
+
+    io.clear();
+    io.stdin.write("\x15"); // Ctrl+U
+    await waitFor(() => !stripAnsi(io.getAll()).includes("hello world") && stripAnsi(io.getAll()).includes("Ask AGY"));
+
+    io.clear();
+    io.stdin.write("\x1a"); // Ctrl+Z restores
+    await waitFor(() => stripAnsi(io.getAll()).includes("hello world"));
+
+    io.clear();
+    io.stdin.write("\x19"); // Ctrl+Y clears again
+    await waitFor(() => stripAnsi(io.getAll()).includes("Ask AGY"));
+
+    // Ctrl+R history modal
+    io.clear();
+    io.stdin.write("\x12"); // Ctrl+R
+    await waitFor(() => stripAnsi(io.getAll()).includes("Prompt History (Ctrl+R)"));
+    await waitFor(() => stripAnsi(io.getAll()).includes("target fuzzy prompt"));
+    io.stdin.write("\r"); // Select top item (newest)
+    await waitFor(() => stripAnsi(io.getAll()).includes("Loaded prompt from history"));
+
+    // Ctrl+G external editor
+    io.clear();
+    io.stdin.write("\x07"); // Ctrl+G
+    await waitFor(() => stripAnsi(io.getAll()).includes("edited:target fuzzy prompt"));
+
+    // Clear and test slash-arg autocomplete (`/diff u` -> Enter -> unified)
+    io.stdin.write("\x15");
+    await new Promise((r) => setTimeout(r, 20));
+    io.clear();
+    for (const c of "/diff u") {
+      io.stdin.write(c);
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    await waitFor(() => stripAnsi(io.getAll()).includes("Command Arguments"));
+    await waitFor(() => stripAnsi(io.getAll()).includes("unified"));
+    io.stdin.write("\r");
+    await waitFor(() => stripAnsi(io.getAll()).includes("Diff view: unified"));
+  } finally {
+    inst.unmount();
+    fs.rmSync(histDir, { recursive: true, force: true });
+  }
+});
+
+test("UI v0.3: [#N copy], /copy code N, /find, /export, custom snippet, /doctor, F1 /keys & Sidebar warnings", async () => {
+  // 1. Sidebar context warning colors (78% warn & 92% error) + pure ASCII in mono
+  const theme = resolveNamedTheme("tokyonight", "dark", "root");
+  const sidebarWarn = renderToString(
+    <Sidebar
+      width={34}
+      height={24}
+      paneMode="sidebar"
+      sessionTitle="Test"
+      titleShimmerActive={false}
+      agyMode="auto"
+      modelLabel="Gemini Neon"
+      effortLabel="high"
+      diffMode="unified"
+      transportLabel="acp"
+      contextUsed={78_000}
+      contextSize={100_000}
+      usageGroups={[]}
+      usageHistory={[0.8, 0.7]}
+      mcpServers={[]}
+      modifiedFiles={[{ path: "src/App.tsx", additions: 2, deletions: 1 }]}
+      conversations={[]}
+      selectedConversationIdx={0}
+      shellEntries={[]}
+      shellInput=""
+      shellFocused={false}
+      shellScrollOffset={0}
+      theme={theme}
+      accentColor={theme.hue.blue["400"]}
+      animations={false}
+    />,
+    34,
+    24,
+  );
+  assert.equal(stripAnsi(sidebarWarn).includes("(78%)!"), true);
+
+  const sidebarMonoErr = renderToString(
+    <Sidebar
+      width={34}
+      height={24}
+      paneMode="sidebar"
+      sessionTitle="Test"
+      titleShimmerActive={false}
+      agyMode="auto"
+      modelLabel="Gemini Neon"
+      effortLabel="high"
+      diffMode="unified"
+      transportLabel="acp"
+      contextUsed={92_000}
+      contextSize={100_000}
+      usageGroups={[]}
+      usageHistory={[0.8, 0.7]}
+      mcpServers={[]}
+      modifiedFiles={[]}
+      conversations={[]}
+      selectedConversationIdx={0}
+      shellEntries={[]}
+      shellInput=""
+      shellFocused={false}
+      shellScrollOffset={0}
+      theme={theme}
+      accentColor={theme.hue.blue["400"]}
+      animations={false}
+      mono
+    />,
+    34,
+    24,
+  );
+  assert.equal(stripAnsi(sidebarMonoErr).includes("(92%)!"), true);
+  assert.equal(/[^\t\r\n\x20-\x7e]/.test(stripAnsi(sidebarMonoErr)), false);
+
+  // 2. Interactive session: code copy badges, /copy code 1, /find, /export, snippet, /doctor, F1, git pill & right-click diff
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agyui-v03-ui-"));
+  const exportFile = path.join(tmpDir, "session.md");
+  const copied: string[] = [];
+  const receivedPrompts: string[] = [];
+
+  const scripted = async (prompt: string, _opts: any, onEvent: any) => {
+    receivedPrompts.push(prompt);
+    onEvent({
+      type: "text_delta",
+      text: "Here is needle one:\n```ts\nconst first = 1;\n```\nAnd needle two:\n```py\nsecond = 2\n```",
+    });
+    onEvent({
+      type: "tool_diff",
+      path: "src/App.tsx",
+      diff: "--- a/src/App.tsx\n+++ b/src/App.tsx\n@@ -1,1 +1,1 @@\n-old\n+new\n",
+    });
+    onEvent({ type: "turn_done" });
+  };
+
+  const io = createInteractiveStreams(120, 30);
+  const inst = render(
+    <App
+      disableAcp
+      disableControlPlane
+      initialAnimations={false}
+      initialSidebar="show"
+      fallbackStreamRunner={scripted}
+      clipboardWriter={(text) => {
+        copied.push(text);
+        return { ok: true, method: "mock" };
+      }}
+      preflightCheck={async () => ({ available: true, version: "1.6.4" })}
+      gitStatusProvider={async () => ({ branch: "feat-qol", dirtyCount: 3 })}
+      gitDiffProvider={async (fp) => ({
+        title: fp,
+        diffText: `--- a/${fp}\n+++ b/${fp}\n@@ -1,1 +1,1 @@\n-before\n+after\n`,
+        isDiff: true,
+      })}
+      customSnippets={[
+        {
+          name: "/review",
+          description: "Quick review",
+          template: "Review file: $ARGUMENTS",
+          source: "project",
+          filePath: "review.md",
+        },
+      ]}
+    />,
+    {
+      stdout: io.stdout as unknown as NodeJS.WriteStream,
+      stdin: io.stdin as unknown as NodeJS.ReadStream,
+      patchConsole: false,
+      exitOnCtrlC: false,
+      interactive: true,
+    },
+  );
+  try {
+    await waitFor(() => stripAnsi(io.getAll()).includes("feat-qol *3"));
+
+    // Custom snippet execution
+    await typeAndEnter(io.stdin, "/review src/App.tsx");
+    await waitFor(() => receivedPrompts.includes("Review file: src/App.tsx"));
+    await waitFor(() => stripAnsi(io.getAll()).includes("[#1 copy]"));
+    await waitFor(() => stripAnsi(io.getAll()).includes("[#2 copy]"));
+
+    // /copy code 1
+    await typeAndEnter(io.stdin, "/copy code 1");
+    await waitFor(() => copied.length === 1);
+    assert.equal(copied[0], "const first = 1;");
+
+    // /find needle
+    io.clear();
+    await typeAndEnter(io.stdin, "/find needle");
+    await waitFor(() => stripAnsi(io.getAll()).includes("Find: needle"));
+    await waitFor(() => stripAnsi(io.getAll()).includes("[1/1]"));
+    io.stdin.write("\x1b"); // Close find bar
+    await new Promise((r) => setTimeout(r, 30));
+
+    // /export
+    io.clear();
+    await typeAndEnter(io.stdin, `/export ${exportFile}`);
+    await waitFor(() => fs.existsSync(exportFile));
+    const exported = fs.readFileSync(exportFile, "utf8");
+    assert.equal(exported.includes("const first = 1;"), true);
+
+    // /doctor
+    io.clear();
+    await typeAndEnter(io.stdin, "/doctor");
+    await waitFor(() => stripAnsi(io.getAll()).includes("agyui Doctor (v0.3.0)"));
+
+    // F1 opens ShortcutsModal, Esc closes
+    io.clear();
+    io.stdin.write("\x1bOP");
+    await waitFor(() => stripAnsi(io.getAll()).includes("Keyboard & Mouse Shortcuts"));
+    io.stdin.write("\x1b");
+    await new Promise((r) => setTimeout(r, 40));
+
+    // Right-click Sidebar modified file row opens PreviewModal with git diff
+    // Sidebar starts at x = 120 - 40 + 1 = 81 (or sidebarWidth clamped to 36 -> x=85)
+    // Let's compute exact right-click coordinates from Sidebar layout (with hasContext=false):
+    // Y=1 tabs, 3 title, 4 mode/effort/diff, 5 model, 6 transport, 7 thinking, 9 quota_header,
+    // 10 "Loading agy usage...", 11 sparkline, 13 mcp_header, 14 "No MCP servers", 16 Modified(1), 17 modified item (1-based y=18)
+    io.clear();
+    io.stdin.write("\x1b[<2;90;18M"); // Right-click button=2 at col 90, row 18
+    await waitFor(() => stripAnsi(io.getAll()).includes("Diff: src/App.tsx"));
+    await waitFor(() => stripAnsi(io.getAll()).includes("+after"));
+  } finally {
+    inst.unmount();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

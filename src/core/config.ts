@@ -25,6 +25,8 @@ export interface AgyTuiConfig {
   diffView: "auto" | DiffViewMode;
   showThinking: boolean;
   mouseEnabled: boolean;
+  scrollStep: number;
+  diffMaxLines: number;
 }
 
 export const DEFAULT_CONFIG: AgyTuiConfig = {
@@ -41,6 +43,8 @@ export const DEFAULT_CONFIG: AgyTuiConfig = {
   diffView: "auto",
   showThinking: false, // Editorial balanced: hidden by default, toggle with Ctrl+O or /thinking
   mouseEnabled: true,
+  scrollStep: 3,
+  diffMaxLines: 20,
 };
 
 const VALID_MODES = new Set<AgyMode>(["auto", "plan", "accept-edits"]);
@@ -100,6 +104,14 @@ function sanitizeConfig(raw: unknown): AgyTuiConfig {
       : DEFAULT_CONFIG.diffView,
     showThinking: typeof obj.showThinking === "boolean" ? obj.showThinking : DEFAULT_CONFIG.showThinking,
     mouseEnabled: typeof obj.mouseEnabled === "boolean" ? obj.mouseEnabled : DEFAULT_CONFIG.mouseEnabled,
+    scrollStep:
+      typeof obj.scrollStep === "number" && Number.isFinite(obj.scrollStep)
+        ? Math.max(1, Math.min(12, Math.round(obj.scrollStep)))
+        : DEFAULT_CONFIG.scrollStep,
+    diffMaxLines:
+      typeof obj.diffMaxLines === "number" && Number.isFinite(obj.diffMaxLines)
+        ? Math.max(5, Math.min(200, Math.round(obj.diffMaxLines)))
+        : DEFAULT_CONFIG.diffMaxLines,
   };
 }
 

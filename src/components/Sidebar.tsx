@@ -428,18 +428,30 @@ export function Sidebar({
             ? fit(`thinking: ${showThinking ? "visible" : "hidden"}`, innerW).padEnd(innerW, " ")
             : fit(`thinking: ${showThinking ? "visible" : "hidden"}`, innerW)}
         </Text>
-        {contextSize > 0 ? (
-          <Text
-            color={mono ? undefined : contextHovered ? textBase : textMuted}
-            backgroundColor={mono ? undefined : contextHovered ? bgRaisedHigh : bgRaised}
-            inverse={mono && contextHovered}
-            wrap="truncate-end"
-          >
-            {contextHovered
-              ? fit(`ctx: ${formatTokens(contextUsed)}/${formatTokens(contextSize)} (${ctxPct}%)`, innerW).padEnd(innerW, " ")
-              : fit(`ctx: ${formatTokens(contextUsed)}/${formatTokens(contextSize)} (${ctxPct}%)`, innerW)}
-          </Text>
-        ) : null}
+        {contextSize > 0 ? (() => {
+          const ctxWarnLevel = ctxPct >= 90 ? "error" : ctxPct >= 75 ? "warn" : "normal";
+          const ctxSuffix = ctxWarnLevel !== "normal" ? "!" : "";
+          const ctxColor =
+            ctxWarnLevel === "error"
+              ? (theme.text.feedback.error.base as string)
+              : ctxWarnLevel === "warn"
+                ? ((theme.text.feedback.warning.base ?? theme.hue.orange["400"]) as string)
+                : contextHovered
+                  ? textBase
+                  : textMuted;
+          const ctxLabel = `ctx: ${formatTokens(contextUsed)}/${formatTokens(contextSize)} (${ctxPct}%)${ctxSuffix}`;
+          return (
+            <Text
+              color={mono ? undefined : ctxColor}
+              backgroundColor={mono ? undefined : contextHovered ? bgRaisedHigh : bgRaised}
+              bold={ctxWarnLevel !== "normal"}
+              inverse={mono && contextHovered}
+              wrap="truncate-end"
+            >
+              {contextHovered ? fit(ctxLabel, innerW).padEnd(innerW, " ") : fit(ctxLabel, innerW)}
+            </Text>
+          );
+        })() : null}
       </Box>
 
       {/* Usage Quota + Braille Sparkline */}
@@ -545,7 +557,9 @@ export function Sidebar({
       {modifiedFiles.length > 0 ? (
         <Box flexDirection="column" marginTop={1}>
           <Text color={mono ? undefined : textBase} bold>
-            {`Modified (${modifiedFiles.length})`}
+            {hoveredTarget?.kind === "modified_item"
+              ? fit(`Modified (${modifiedFiles.length}) ${sep} R-click diff`, innerW)
+              : `Modified (${modifiedFiles.length})`}
           </Text>
           {modifiedFiles.slice(0, 5).map((f, idx) => {
             const hovered = hoveredTarget?.kind === "modified_item" && hoveredTarget.index === idx;

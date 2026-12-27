@@ -2,7 +2,7 @@
 
 OpenCode-style terminal UI for **Antigravity CLI (`agy`)**, built with **Node.js v24**, **Ink v8**, React 19, and TypeScript.
 
-Features Fullscreen Alt-Screen, Mini Split-Footer (native scrollback), Mono pure-ASCII mode, persistent `agy acp --stdio` integration (with automatic 1-time reconnect & `stream-json` fallback), 35 built-in themes + custom JSON themes, multi-line composer with smart bracketed paste & persistent history, smart auto-unified & expandable diffs, OSC 8 clickable Markdown links, full mouse interactivity with a transcript scrollbar & non-yanking sticky scroll, and editorial-balanced thinking visibility (`Ctrl+O`).
+Features Fullscreen Alt-Screen, Mini Split-Footer (native scrollback), Mono pure-ASCII mode, persistent `agy acp --stdio` integration (with automatic 1-time reconnect & `stream-json` fallback), 35 built-in themes + custom JSON themes with live preview, multi-line composer with FIFO queueing, undo/redo, smart bracketed paste, `$EDITOR` compose & persistent history, clickable `[#N copy]` code badges, `Ctrl+F` transcript search, Markdown export, custom `.agyui/commands/*.md` snippets, Git status pill, `/doctor`, `F1` shortcuts modal, and full mouse interactivity.
 
 ## Prerequisites
 
@@ -81,9 +81,16 @@ npm run preview
 | --- | --- |
 | `Shift+Enter` / `Alt+Enter` / `Ctrl+J` | Insert newline in multi-line composer (auto-grows up to 6 lines) |
 | `Up` / `Down` | Move across composer lines, or recall persistent prompt history |
+| `Ctrl+R` | Fuzzy reverse prompt history search modal |
+| `Ctrl+Z` / `Ctrl+Y` | Composer undo / redo |
+| `Ctrl+G` | Open current prompt in external `$EDITOR` (`VISUAL`/`EDITOR`/`code --wait`/`notepad`) |
+| `Alt+Up` | Pop latest queued follow-up prompt back into the composer |
 | `Ctrl+Left` / `Ctrl+Right` | Jump backward / forward by word |
 | `Ctrl+W` / `Ctrl+Backspace` | Delete previous word |
 | `Ctrl+U` | Clear current composer line up to cursor |
+| `Ctrl+F` | In-transcript search bar (`Enter`/`n` next, `Shift+Enter`/`N` prev, `Esc` close) |
+| `Ctrl+Up` / `Ctrl+Down` | Jump to previous / next user turn |
+| `F1` | Toggle categorized Keyboard & Mouse Shortcuts modal (`/keys`) |
 | `Ctrl+P` | Open Command Palette |
 | `Ctrl+O` | Toggle agent thinking sequence (`▸ Thinking · Ctrl+O`) |
 | `Ctrl+B` | Toggle right Sidebar |
@@ -91,23 +98,27 @@ npm run preview
 | `Ctrl+T` | Open & focus integrated shell runner |
 | `Tab` | Cycle mode (`auto` / `plan` / `accept-edits`) or accept autocomplete |
 | `PgUp` / `PgDn` | Scroll conversation transcript (or mouse wheel / scrollbar click) |
-| `Esc` | Close modal/dock or cancel active turn |
+| `Esc` | Close modal/dock/search or cancel active turn |
 | `Ctrl+C` | Cancel active turn (press again to quit) |
 
-## Smart Paste & Mouse Interactivity
+## Smart Paste, Queueing & Mouse Interactivity
 
-- **Smart Bracketed Paste**: Pasting `<= 3` lines inserts inline; pasting `>= 4` lines collapses into an editable `[Pasted N lines]` chip that expands verbatim when sent.
-- **Full Mouse Coverage (Fullscreen mode)**: Hover and click the Sidebar, ModalPicker, PromptBox footer pills (`mode`, `model`, `effort`, `ctrl+p commands`), `PermissionDock` buttons, `AutocompletePopover` items, expandable diff footers, collapsed thinking chips, the 1-column transcript scrollbar, and the `↓ New messages` jump-to-bottom pill. Run `/mouse off` (or `--no-mouse`) anytime for native terminal drag-selection.
+- **FIFO Message Queueing**: Keep typing and press `Enter` while AGY is mid-turn to queue follow-up prompts; click the `Queued (N)` chip or press `Alt+Up` to pull the latest queued prompt back into the editor.
+- **Smart Bracketed Paste**: Pasting `<= 3` lines inserts inline; pasting `>= 4` lines collapses into an editable `[Pasted N lines]` chip that expands verbatim when sent. Click any chip (or run `/paste`) to preview it, or `/paste expand` to expand inline.
+- **Full Mouse Coverage (Fullscreen mode)**: Hover and click the Sidebar, ModalPicker (live `/theme` preview), PromptBox footer pills (`mode`, `model`, `effort`, `ctrl+p commands`), `PermissionDock` buttons, `AutocompletePopover` items (including inline slash-command arguments), per-code-block `[#N copy]` badges, expandable diff footers, collapsed thinking chips, the 1-column transcript scrollbar, and the `↓ New messages` jump-to-bottom pill. Shift+click or Right-click a Sidebar `Modified (N)` file to preview its `git diff`. Run `/mouse off` (or `--no-mouse`) anytime for native terminal drag-selection.
 
 ## Slash Commands
 
-`/new`, `/reconnect`, `/model`, `/effort`, `/theme`, `/dark`, `/light`, `/mode`, `/sessions` (`/resume`), `/copy` (`/copy code`), `/expand` (`all` | `collapse`), `/pane`, `/shell`, `/diff`, `/thinking` (`/think`), `/mouse` (`on` | `off`), `/sound`, `/animations`, `/mini`, `/mono`, `/clear`, `/help`, `/exit`.
+`/new`, `/reconnect`, `/model`, `/effort`, `/theme`, `/dark`, `/light`, `/mode`, `/sessions` (`/resume`), `/copy` (`reply` | `code` | `code <N>`), `/find` (`[query]`), `/export` (`[file.md]`), `/edit`, `/paste` (`[expand]`), `/expand` (`all` | `collapse`), `/pane`, `/shell`, `/diff` (`auto` | `split` | `unified`), `/thinking` (`/think`), `/mouse` (`on` | `off`), `/sound`, `/animations`, `/git`, `/doctor`, `/keys`, `/mini`, `/mono`, `/clear`, `/help`, `/exit`.
 
-## Configuration, History & Custom Themes
+## Configuration, History, Custom Themes & Snippets
 
 - Config file: `~/.config/agyui/config.json` (automatically reads legacy `~/.config/agy-tui/config.json` if present)
+  - Supports `scrollStep` (default `3`, range `1..12`) and `diffMaxLines` (default `20`, range `5..200`)
 - Prompt history: `~/.config/agyui/history.json` (capped at 100 entries)
 - Custom JSON themes: `~/.config/agyui/themes/*.json`
+- Custom slash command snippets: `~/.config/agyui/commands/*.md` and `<cwd>/.agyui/commands/*.md` (project overrides global; supports `$ARGUMENTS` expansion)
+- Disable background npm update check: set `AGYUI_NO_UPDATE_CHECK=1`
 
 ## Development & Verification
 

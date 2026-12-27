@@ -34,6 +34,8 @@ import {
   computeAutocomplete,
 } from "../src/core/autocomplete.ts";
 import {
+  extractAllCodeBlocks,
+  extractCodeBlockByIndex,
   extractLastAssistantText,
   extractLastCodeBlock,
 } from "../src/core/clipboard.ts";
@@ -41,19 +43,34 @@ import {
   clearCurrentLine,
   computePromptFooterLayout,
   computePromptLines,
+  createUndoStack,
   deleteBackwardChar,
   deleteWordBackward,
   expandPasteBlocks,
+  expandSinglePasteBlock,
+  findPasteBlockAtCursor,
+  findPasteBlockAtVisualPos,
   moveCursorVertical,
   moveWordLeft,
   moveWordRight,
+  parseCommandString,
   processPastedText,
+  pushUndoSnapshot,
+  redoComposer,
+  resolveExternalEditorCommand,
+  undoComposer,
 } from "../src/core/composer.ts";
 import {
   DEFAULT_CONFIG,
   loadConfig,
   saveConfig,
 } from "../src/core/config.ts";
+import {
+  checkForUpdateCached,
+  compareSemver,
+  fetchGitFileDiff,
+  formatDoctorReport,
+} from "../src/core/diagnostics.ts";
 import {
   buildSplitDiffRows,
   clipCell,
@@ -71,6 +88,7 @@ import {
   parseInlineMarkdown,
 } from "../src/core/markdown-parser.ts";
 import {
+  extractF1KeyEvents,
   hitTestAutocomplete,
   hitTestPermissionDock,
   hitTestPromptFooter,
@@ -101,6 +119,16 @@ import {
   resolveNamedTheme,
 } from "../src/core/themes.ts";
 import { BUILT_IN_THEMES } from "../src/core/tokens.ts";
+import {
+  expandSnippetTemplate,
+  loadCustomSnippets,
+} from "../src/core/snippets.ts";
+import {
+  findAdjacentUserTurn,
+  formatDefaultExportFilename,
+  formatSessionMarkdown,
+  searchTranscript,
+} from "../src/core/transcript-tools.ts";
 
 function assertValidHexOrTransparent(val: unknown, label: string): void {
   assert.equal(typeof val, "string", `${label} should be string`);
@@ -1121,4 +1149,310 @@ test("layout & mouse: scrollbar metrics, PromptFooter, PermissionDock, Autocompl
   );
   assert.equal(hitTestAutocomplete(4, 2, { width: 42, itemCount: 5 }), 0);
   assert.equal(hitTestAutocomplete(4, 4, { width: 42, itemCount: 5 }), 2);
+});
+
+test("v0.3 composer: undo/redo stack, paste chip lookup/expand & external editor resolution", () => {
+  // Undo / redo multi-step + future clear
+  let stack = createUndoStack();
+  stack = pushUndoSnapshot(stack, { value: "", cursor: 0 });
+  stack = pushUndoSnapshot(stack, { value: "hi", cursor: 2 });
+  stack = pushUndoSnapshot(stack, { value: "hi", cursor: 2 }); // dedup
+  assert.equal(stack.past.length, 2);
+
+  const u1 = undoComposer(stack, { value: "hi there", cursor: 8 });
+  assert.ok(u1);
+  assert.deepEqual(u1.state, { value: "hi", cursor: 2 });
+
+  const u2 = undoComposer(u1.stack, u1.state);
+  assert.ok(u2);
+  assert.deepEqual(u2.state, { value: "", cursor: 0 });
+  assert.equal(undoComposer(u2.stack, u2.state), null);
+
+  const r1 = redoComposer(u2.stack, u2.state);
+  assert.ok(r1);
+  assert.deepEqual(r1.state, { value: "hi", cursor: 2 });
+
+  const branched = pushUndoSnapshot(r1.stack, { value: "new", cursor: 3 });
+  assert.equal(branched.future.length, 0);
+
+  // Paste chip lookup & single expansion ($1 / $$ preserved verbatim)
+  const raw = "line1 $1\nline2 $$\nline3\nline4";
+  const { insertText, block } = processPastedText(raw, []);
+  assert.ok(block);
+  const full = `pre ${insertText} post`;
+  assert.equal(findPasteBlockAtCursor(full, 0, [block]), null);
+  assert.equal(findPasteBlockAtCursor(full, 6, [block])?.token, block.token);
+  assert.equal(
+    findPasteBlockAtVisualPos({
+      value: full,
+      cursorPos: full.length,
+      innerWidth: 40,
+      rowIndex: 0,
+      colIndex: 5,
+      blocks: [block],
+    })?.token,
+    block.token,
+  );
+  const expanded = expandSinglePasteBlock(full, block);
+  assert.equal(expanded.value, `pre ${raw} post`);
+
+  // External editor command parsing & precedence
+  assert.deepEqual(parseCommandString('"C:\\Program Files\\VS Code\\code.cmd" --wait -n'), {
+    command: "C:\\Program Files\\VS Code\\code.cmd",
+    args: ["--wait", "-n"],
+  });
+  assert.equal(
+    resolveExternalEditorCommand({
+      env: { VISUAL: "nvim -u NONE", EDITOR: "nano" },
+      platform: "linux",
+      hasCommand: () => true,
+    }).display,
+    "nvim -u NONE",
+  );
+  assert.equal(
+    resolveExternalEditorCommand({
+      env: { EDITOR: "nano" },
+      platform: "linux",
+      hasCommand: () => true,
+    }).display,
+    "nano",
+  );
+  assert.equal(
+    resolveExternalEditorCommand({
+      env: {},
+      platform: "win32",
+      hasCommand: (cmd) => cmd === "code",
+    }).display,
+    "code --wait",
+  );
+  assert.equal(
+    resolveExternalEditorCommand({
+      env: {},
+      platform: "win32",
+      hasCommand: () => false,
+    }).display,
+    "notepad.exe",
+  );
+  assert.equal(
+    resolveExternalEditorCommand({
+      env: {},
+      platform: "linux",
+      hasCommand: () => false,
+    }).display,
+    "vi",
+  );
+});
+
+test("v0.3 autocomplete: inline slash-command argument suggestions", () => {
+  const cmds = [
+    { name: "/theme", description: "Switch theme" },
+    { name: "/effort", description: "Reasoning effort" },
+    { name: "/diff", description: "Diff view" },
+  ];
+  const providers = {
+    "/theme": () => [
+      { value: "tokyonight", description: "built-in" },
+      { value: "dracula", description: "built-in" },
+    ],
+    "/effort": () => [
+      { value: "low" },
+      { value: "high" },
+      { value: "xhigh" },
+    ],
+    "/diff": () => [
+      { value: "auto" },
+      { value: "split" },
+      { value: "unified" },
+    ],
+  };
+
+  const th = computeAutocomplete("/theme tok", cmds, [], 8, providers);
+  assert.ok(th);
+  assert.equal(th.items[0].kind, "arg");
+  assert.equal(th.items[0].label, "tokyonight");
+  assert.equal(applyAutocompleteItem("/theme tok", th, th.items[0]), "/theme tokyonight");
+
+  const ef = computeAutocomplete("/effort h", cmds, [], 8, providers);
+  assert.ok(ef);
+  assert.equal(ef.items[0].label, "high");
+
+  const df = computeAutocomplete("/diff s", cmds, [], 8, providers);
+  assert.ok(df);
+  assert.equal(df.items[0].label, "split");
+
+  // Second argument stops arg completion
+  assert.equal(computeAutocomplete("/theme tok extra", cmds, [], 8, providers), null);
+});
+
+test("v0.3 clipboard, transcript-tools, snippets, config, diagnostics & F1 parser", async () => {
+  // Numbered code blocks
+  const msgs = [
+    { id: "1", role: "user", text: "First prompt needle" },
+    { id: "2", role: "assistant", text: "A\n```ts\nconst a = 1;\n```\nB\n```py\nprint(2)\n```" },
+    { id: "3", role: "user", text: "Second prompt" },
+    { id: "4", role: "assistant", text: "C with NEEDLE\n```sh\necho hi\n```" },
+  ];
+  const allBlocks = extractAllCodeBlocks(msgs);
+  assert.equal(allBlocks.length, 3);
+  assert.deepEqual(allBlocks.map((b) => b.index), [1, 2, 3]);
+  assert.equal(extractCodeBlockByIndex(msgs, 2)?.lang, "py");
+  assert.equal(extractCodeBlockByIndex(msgs, 2)?.code, "print(2)");
+  assert.equal(extractCodeBlockByIndex(msgs, 0), null);
+  assert.equal(extractCodeBlockByIndex(msgs, 99), null);
+
+  // Transcript search & turn jumping
+  const matches = searchTranscript(msgs, "needle");
+  assert.equal(matches.length, 2);
+  assert.equal(matches[0].messageId, "1");
+  assert.equal(matches[1].messageId, "4");
+  assert.equal(findAdjacentUserTurn(msgs, 3, -1), 2);
+  assert.equal(findAdjacentUserTurn(msgs, 2, -1), 0);
+  assert.equal(findAdjacentUserTurn(msgs, 0, -1), null);
+  assert.equal(findAdjacentUserTurn(msgs, 0, 1), 2);
+  assert.equal(findAdjacentUserTurn(msgs, 2, 1), null);
+
+  // Export Markdown formatting
+  assert.equal(
+    formatDefaultExportFilename(new Date(2026, 11, 27, 9, 5)),
+    "agyui-session-20261227-0905.md",
+  );
+  const md = formatSessionMarkdown({
+    title: "Demo Session",
+    cwd: "/repo",
+    model: "gemini-4-neon",
+    mode: "auto",
+    effort: "high",
+    messages: [
+      ...msgs,
+      { id: "5", role: "diff", path: "src/a.ts", text: "+const x = 1;" },
+    ],
+  });
+  assert.equal(md.includes("# Demo Session"), true);
+  assert.equal(md.includes("## User"), true);
+  assert.equal(md.includes("## Assistant"), true);
+  assert.equal(md.includes("### Diff: `src/a.ts`"), true);
+
+  // Custom snippets loader (global + project override + $ARGUMENTS safety)
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agyui-v03-"));
+  try {
+    const cfgDir = path.join(tmpRoot, "cfg");
+    const projDir = path.join(tmpRoot, "proj");
+    fs.mkdirSync(path.join(cfgDir, "commands"), { recursive: true });
+    fs.mkdirSync(path.join(projDir, ".agyui", "commands"), { recursive: true });
+    fs.writeFileSync(
+      path.join(cfgDir, "commands", "review.md"),
+      "# Global review\nGlobal review for $ARGUMENTS",
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(projDir, ".agyui", "commands", "review.md"),
+      "# Project review\nReview carefully: $ARGUMENTS",
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(cfgDir, "commands", "commit.md"),
+      "# Draft commit\nWrite a concise commit message.",
+      "utf8",
+    );
+    const loaded = loadCustomSnippets({ cwd: projDir, configDir: cfgDir });
+    assert.equal(loaded.length, 2);
+    const review = loaded.find((s) => s.name === "/review")!;
+    assert.equal(review.source, "project");
+    assert.equal(review.description, "Project review");
+    assert.equal(expandSnippetTemplate(review.template, "src/$1.ts"), "# Project review\nReview carefully: src/$1.ts");
+    const commit = loaded.find((s) => s.name === "/commit")!;
+    assert.equal(
+      expandSnippetTemplate(commit.template, "fix bug"),
+      "# Draft commit\nWrite a concise commit message.\n\nfix bug",
+    );
+
+    // Config scrollStep & diffMaxLines defaults, clamping & persistence
+    assert.equal(DEFAULT_CONFIG.scrollStep, 3);
+    assert.equal(DEFAULT_CONFIG.diffMaxLines, 20);
+    saveConfig({ scrollStep: 99, diffMaxLines: 1 }, cfgDir);
+    const clampedLowHigh = loadConfig(cfgDir);
+    assert.equal(clampedLowHigh.scrollStep, 12);
+    assert.equal(clampedLowHigh.diffMaxLines, 5);
+    saveConfig({ scrollStep: 0, diffMaxLines: 999 }, cfgDir);
+    const clamped2 = loadConfig(cfgDir);
+    assert.equal(clamped2.scrollStep, 1);
+    assert.equal(clamped2.diffMaxLines, 200);
+
+    // Diagnostics: semver comparison & 24h cached update check (mock fetchFn, zero network)
+    assert.equal(compareSemver("0.2.0", "0.3.0"), -1);
+    assert.equal(compareSemver("v0.3.0", "0.3.0-beta.1"), 0);
+    assert.equal(compareSemver("1.0.0", "0.9.9"), 1);
+
+    let fetchCount = 0;
+    const mockFetch = (async () => {
+      fetchCount += 1;
+      return { ok: true, json: async () => ({ version: "0.4.0" }) } as Response;
+    }) as typeof fetch;
+
+    const first = await checkForUpdateCached("0.3.0", {
+      configDir: cfgDir,
+      now: 1_000_000,
+      fetchFn: mockFetch,
+    });
+    assert.equal(first.updateAvailable, true);
+    assert.equal(first.latestVersion, "0.4.0");
+    assert.equal(first.fromCache, false);
+    assert.equal(fetchCount, 1);
+
+    const second = await checkForUpdateCached("0.3.0", {
+      configDir: cfgDir,
+      now: 1_000_000 + 60_000,
+      fetchFn: mockFetch,
+    });
+    assert.equal(second.fromCache, true);
+    assert.equal(second.updateAvailable, true);
+    assert.equal(fetchCount, 1);
+
+    const disabled = await checkForUpdateCached("0.3.0", {
+      configDir: cfgDir,
+      disabled: true,
+      fetchFn: mockFetch,
+    });
+    assert.equal(disabled.updateAvailable, false);
+    assert.equal(fetchCount, 1);
+
+    // Doctor report formatting
+    const report = formatDoctorReport({
+      appVersion: "0.3.0",
+      agyAvailable: true,
+      agyVersion: "1.6.4",
+      transportLabel: "acp v1.6.4",
+      acpLatencyMs: 120,
+      mcpEnabledCount: 3,
+      mcpTotalCount: 4,
+      terminalCols: 120,
+      terminalRows: 40,
+      mouseEnabled: true,
+      mono: false,
+      snippetCount: 2,
+      gitStatus: { branch: "main", dirtyCount: 2 },
+      configDir: cfgDir,
+      env: { COLORTERM: "truecolor" },
+    });
+    assert.equal(report.includes("agyui Doctor (v0.3.0)"), true);
+    assert.equal(report.includes("handshake: 120 ms"), true);
+    assert.equal(report.includes("3/4 enabled"), true);
+    assert.equal(report.includes("main (*2)"), true);
+    assert.equal(report.includes("truecolor: yes"), true);
+
+    // Untracked file diff fallback
+    const newFile = path.join(projDir, "hello.txt");
+    fs.writeFileSync(newFile, "alpha\nbeta\n", "utf8");
+    const untracked = await fetchGitFileDiff(projDir, "hello.txt");
+    assert.equal(untracked.isDiff, true);
+    assert.equal(untracked.diffText.includes("+alpha"), true);
+
+    // F1 escape sequence extraction
+    assert.deepEqual(extractF1KeyEvents("a\x1bOPb\x1b[11~c\x1b[[Ad"), {
+      passthrough: "abcd",
+      count: 3,
+    });
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
 });
