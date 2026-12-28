@@ -1,6 +1,7 @@
 // mouse.ts
 // SGR 1006 terminal mouse reporting parser + exact hit-testing for Sidebar & ModalPicker
 
+import { monoSanitize } from "./frontend-modes.ts";
 import { getDialogTopOffset, getDialogWidth, type DialogSize } from "./layout.ts";
 import type { AgyConversationItem, AgyMcpItem, AgyUsageGroup } from "./agy-control.ts";
 import type { PromptFooterLayout, PromptFooterTarget } from "./composer.ts";
@@ -406,6 +407,386 @@ export function extractF1KeyEvents(chunk: string): { passthrough: string; count:
   return { passthrough, count };
 }
 
+export interface ElementRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export type ModalRectHitResult =
+  | { kind: "outside" }
+  | { kind: "close" }
+  | { kind: "option"; visibleIndex: number }
+  | { kind: "action"; action: "expand_paste" | "picker_footer" }
+  | { kind: "inside" };
+
+/**
+ * Exact 1-based terminal coordinate hit-test against a Yoga-measured modal dialog box rect.
+ */
+export function hitTestModalRect(
+  x: number,
+  y: number,
+  rect: ElementRect,
+  spec: {
+    closeLabel?: string;
+    mono?: boolean;
+    tight?: boolean;
+    kind: "picker" | "keys" | "preview";
+    hasSubtitle?: boolean;
+    visibleCount?: number;
+    footerActionSpan?: { start: number; end: number } | null;
+  },
+): ModalRectHitResult {
+  const col = x - 1;
+  const row = y - 1;
+  if (
+    rect.width <= 0 ||
+    rect.height <= 0 ||
+    col < rect.x ||
+    col >= rect.x + rect.width ||
+    row < rect.y ||
+    row >= rect.y + rect.height
+  ) {
+    return { kind: "outside" };
+  }
+
+  const border = spec.mono ? 1 : 0;
+  const padTop = spec.tight ? 0 : 1;
+  const titleRow = rect.y + border + padTop;
+  const closeLen = [...(spec.closeLabel ?? "esc")].length;
+  const closeEnd = rect.x + rect.width - border - 2;
+  const closeStart = closeEnd - closeLen;
+  if (row === titleRow && col >= closeStart && col < closeEnd) {
+    return { kind: "close" };
+  }
+
+  if (spec.kind === "picker" && (spec.visibleCount ?? 0) > 0) {
+    const optionsStartRow = rect.y + border + (padTop + 4) + (spec.hasSubtitle ? 2 : 0);
+    if (row >= optionsStartRow && row < optionsStartRow + (spec.visibleCount ?? 0)) {
+      return { kind: "option", visibleIndex: row - optionsStartRow };
+    }
+  }
+
+  if ((spec.kind === "preview" || spec.kind === "picker") && spec.footerActionSpan) {
+    const footerRow = rect.y + rect.height - border - 2;
+    const localContentX = col - (rect.x + border + 2);
+    if (
+      row === footerRow &&
+      localContentX >= spec.footerActionSpan.start &&
+      localContentX < spec.footerActionSpan.end
+    ) {
+      return {
+        kind: "action",
+        action: spec.kind === "picker" ? "picker_footer" : "expand_paste",
+      };
+    }
+  }
+
+  return { kind: "inside" };
+}
+
+export type BottomBarTargetKind = "git" | "cwd" | "theme" | "transport" | "diff" | "update";
+
+export interface BottomBarSpan {
+  kind: BottomBarTargetKind;
+  start: number;
+  end: number;
+  text: string;
+}
+
+export interface BottomBarLayout {
+  leftText: string;
+  rightText: string;
+  gitSpan: BottomBarSpan | null;
+  cwdSpan: BottomBarSpan | null;
+  themeSpan: BottomBarSpan | null;
+  transportSpan: BottomBarSpan | null;
+  diffSpan: BottomBarSpan | null;
+  updateSpan: BottomBarSpan | null;
+  sep: string;
+}
+
+function clipBottomBarText(s: string, max: number): string {
+  if (max <= 0) return "";
+  if (s.length <= max) return s;
+  if (max <= 3) return s.slice(0, max);
+  return `${s.slice(0, max - 3)}...`;
+}
+
+/**
+ * Shared layout & 0-based terminal column hit-spans for the Fullscreen bottom status bar.
+ */
+export function computeBottomBarLayout(opts: {
+  cols: number;
+  padX: number;
+  gitBranch?: string | null;
+  gitDirtyCount?: number;
+  cwd: string;
+  themeName: string;
+  transportLabel: string;
+  diffMode: string;
+  updateHint?: string | null;
+  mono?: boolean;
+}): BottomBarLayout {
+  const mono = opts.mono ?? false;
+  const footerBudget = Math.max(12, opts.cols - opts.padX * 2);
+  const sep = mono ? "-" : "\u00b7";
+  const sepFull = ` ${sep} `;
+  const updatePart = opts.updateHint ? `${sepFull}${opts.updateHint}` : "";
+  const rightMetaRaw = `${opts.themeName}${sepFull}${opts.transportLabel}${sepFull}${opts.diffMode} diff${updatePart}`;
+  const rightMeta = mono ? monoSanitize(rightMetaRaw) : rightMetaRaw;
+  const gitPill = opts.gitBranch
+    ? `${mono ? "git:" : "\u2387 "}${mono ? monoSanitize(opts.gitBranch) : opts.gitBranch}${(opts.gitDirtyCount ?? 0) > 0 ? ` *${opts.gitDirtyCount}` : ""}`
+    : "";
+  const cwdRaw = mono ? monoSanitize(opts.cwd) : opts.cwd;
+  const maxLeft = Math.max(0, footerBudget - rightMeta.length - 2);
+  const leftRaw = gitPill ? `${gitPill}${sepFull}${cwdRaw}` : cwdRaw;
+  const leftText = clipBottomBarText(leftRaw, maxLeft);
+  const rightText = clipBottomBarText(rightMeta, footerBudget);
+
+  const leftStart = opts.padX;
+  const leftLen = [...leftText].length;
+  let gitSpan: BottomBarSpan | null = null;
+  let cwdSpan: BottomBarSpan | null = null;
+  if (leftLen > 0) {
+    if (gitPill) {
+      const gitLen = [...gitPill].length;
+      const clampedGitEnd = Math.min(gitLen, leftLen);
+      if (clampedGitEnd > 0) {
+        gitSpan = {
+          kind: "git",
+          start: leftStart,
+          end: leftStart + clampedGitEnd,
+          text: [...leftText].slice(0, clampedGitEnd).join(""),
+        };
+      }
+      const cwdStartOff = gitLen + [...sepFull].length;
+      if (cwdStartOff < leftLen) {
+        cwdSpan = {
+          kind: "cwd",
+          start: leftStart + cwdStartOff,
+          end: leftStart + leftLen,
+          text: [...leftText].slice(cwdStartOff).join(""),
+        };
+      }
+    } else {
+      cwdSpan = {
+        kind: "cwd",
+        start: leftStart,
+        end: leftStart + leftLen,
+        text: leftText,
+      };
+    }
+  }
+
+  const rightChars = [...rightText];
+  const rightLen = rightChars.length;
+  const rightStart = Math.max(opts.padX, opts.cols - opts.padX - rightLen);
+  const themeRaw = mono ? monoSanitize(opts.themeName) : opts.themeName;
+  const transportRaw = mono ? monoSanitize(opts.transportLabel) : opts.transportLabel;
+  const diffRaw = mono ? monoSanitize(`${opts.diffMode} diff`) : `${opts.diffMode} diff`;
+  const updateRaw = opts.updateHint ? (mono ? monoSanitize(opts.updateHint) : opts.updateHint) : "";
+
+  const rightParts: Array<{ kind: BottomBarTargetKind; raw: string }> = [
+    { kind: "theme", raw: themeRaw },
+    { kind: "transport", raw: transportRaw },
+    { kind: "diff", raw: diffRaw },
+  ];
+  if (updateRaw) rightParts.push({ kind: "update", raw: updateRaw });
+
+  const spanMap: Partial<Record<BottomBarTargetKind, BottomBarSpan | null>> = {};
+  let cursor = 0;
+  for (let i = 0; i < rightParts.length; i++) {
+    const part = rightParts[i];
+    if (i > 0) cursor += [...sepFull].length;
+    const pLen = [...part.raw].length;
+    if (cursor >= rightLen) break;
+    const endOff = Math.min(rightLen, cursor + pLen);
+    if (endOff > cursor) {
+      spanMap[part.kind] = {
+        kind: part.kind,
+        start: rightStart + cursor,
+        end: rightStart + endOff,
+        text: rightChars.slice(cursor, endOff).join(""),
+      };
+    }
+    cursor += pLen;
+  }
+
+  return {
+    leftText,
+    rightText,
+    gitSpan,
+    cwdSpan,
+    themeSpan: spanMap.theme ?? null,
+    transportSpan: spanMap.transport ?? null,
+    diffSpan: spanMap.diff ?? null,
+    updateSpan: spanMap.update ?? null,
+    sep,
+  };
+}
+
+export function hitTestBottomBar(
+  col0: number,
+  layout: BottomBarLayout,
+): BottomBarTargetKind | null {
+  const spans = [
+    layout.gitSpan,
+    layout.cwdSpan,
+    layout.themeSpan,
+    layout.transportSpan,
+    layout.diffSpan,
+    layout.updateSpan,
+  ];
+  for (const s of spans) {
+    if (s && col0 >= s.start && col0 < s.end) {
+      return s.kind;
+    }
+  }
+  return null;
+}
+
+export type FindBarTargetKind = "input" | "next" | "prev" | "close";
+
+export interface FindBarSpan {
+  kind: FindBarTargetKind;
+  start: number;
+  end: number;
+}
+
+export interface FindBarLayout {
+  showHint: boolean;
+  hint: string;
+  inputSpan: FindBarSpan;
+  nextSpan: FindBarSpan | null;
+  prevSpan: FindBarSpan | null;
+  closeSpan: FindBarSpan | null;
+}
+
+/**
+ * Shared layout & 0-based local column hit-spans for the inline Ctrl+F / `/find` bar.
+ */
+export function computeFindBarLayout(opts: {
+  width: number;
+  mono?: boolean;
+}): FindBarLayout {
+  const mono = opts.mono ?? false;
+  const sep = mono ? "-" : "\u00b7";
+  const nextLabel = "Enter/n next";
+  const prevLabel = "N prev";
+  const closeLabel = "Esc close";
+  const hint = `${nextLabel} ${sep} ${prevLabel} ${sep} ${closeLabel}`;
+  const showHint = opts.width >= 56;
+
+  if (!showHint) {
+    return {
+      showHint: false,
+      hint,
+      inputSpan: { kind: "input", start: 1, end: Math.max(1, opts.width - 1) },
+      nextSpan: null,
+      prevSpan: null,
+      closeSpan: null,
+    };
+  }
+
+  const hintLen = [...hint].length;
+  const rightStart = Math.max(1, opts.width - 1 - hintLen);
+  const nextOffset = hint.indexOf(nextLabel);
+  const prevOffset = hint.indexOf(prevLabel);
+  const closeOffset = hint.indexOf(closeLabel);
+
+  return {
+    showHint: true,
+    hint,
+    inputSpan: { kind: "input", start: 1, end: Math.max(1, rightStart - 1) },
+    nextSpan:
+      nextOffset >= 0
+        ? { kind: "next", start: rightStart + nextOffset, end: rightStart + nextOffset + nextLabel.length }
+        : null,
+    prevSpan:
+      prevOffset >= 0
+        ? { kind: "prev", start: rightStart + prevOffset, end: rightStart + prevOffset + prevLabel.length }
+        : null,
+    closeSpan:
+      closeOffset >= 0
+        ? { kind: "close", start: rightStart + closeOffset, end: rightStart + closeOffset + closeLabel.length }
+        : null,
+  };
+}
+
+export function hitTestFindBar(
+  localX: number,
+  layout: FindBarLayout,
+): FindBarTargetKind | null {
+  if (localX < 0) return null;
+  if (layout.closeSpan && localX >= layout.closeSpan.start && localX < layout.closeSpan.end) {
+    return "close";
+  }
+  if (layout.prevSpan && localX >= layout.prevSpan.start && localX < layout.prevSpan.end) {
+    return "prev";
+  }
+  if (layout.nextSpan && localX >= layout.nextSpan.start && localX < layout.nextSpan.end) {
+    return "next";
+  }
+  if (localX >= layout.inputSpan.start && localX < layout.inputSpan.end) {
+    return "input";
+  }
+  return null;
+}
+
+export type PlanBarTargetKind = "build" | "dismiss";
+
+export interface PlanBarLayout {
+  prefixText: string;
+  buildLabel: string;
+  dismissLabel: string;
+  buildSpan: { start: number; end: number };
+  dismissSpan: { start: number; end: number };
+  compact: boolean;
+}
+
+/**
+ * Shared layout & 0-based local column hit-spans for the clickable "Build this plan" handoff bar.
+ */
+export function computePlanBarLayout(opts: {
+  width: number;
+  mono?: boolean;
+}): PlanBarLayout {
+  const mono = opts.mono ?? false;
+  const compact = opts.width < 48;
+  const prefixText = mono ? "[Plan ready]" : "\u25aa Plan ready";
+  const buildLabel = compact ? "[Build]" : "[Build & Execute]";
+  const dismissLabel = "[Dismiss]";
+  const rightEdge = Math.max(1, opts.width - 1);
+  const dismissEnd = rightEdge;
+  const dismissStart = Math.max(0, dismissEnd - dismissLabel.length);
+  const buildEnd = Math.max(0, dismissStart - 2);
+  const buildStart = Math.max(0, buildEnd - buildLabel.length);
+  return {
+    prefixText,
+    buildLabel,
+    dismissLabel,
+    buildSpan: { start: buildStart, end: buildEnd },
+    dismissSpan: { start: dismissStart, end: dismissEnd },
+    compact,
+  };
+}
+
+export function hitTestPlanBar(
+  localX: number,
+  layout: PlanBarLayout,
+): PlanBarTargetKind | null {
+  if (localX < 0) return null;
+  if (localX >= layout.dismissSpan.start && localX < layout.dismissSpan.end) {
+    return "dismiss";
+  }
+  if (localX >= layout.buildSpan.start && localX < layout.buildSpan.end) {
+    return "build";
+  }
+  return null;
+}
+
 /** Hit-test the 0-based X coordinate on the PromptBox footer line. */
 export function hitTestPromptFooter(
   localX: number,
@@ -420,6 +801,12 @@ export function hitTestPromptFooter(
   }
   if (layout.effort && localX >= layout.effort.start && localX < layout.effort.end) {
     return { kind: "effort" };
+  }
+  if (layout.badge && localX >= layout.badge.start && localX < layout.badge.end) {
+    return { kind: "badge" };
+  }
+  if (layout.tabMode && localX >= layout.tabMode.start && localX < layout.tabMode.end) {
+    return { kind: "tab_mode" };
   }
   if (layout.commands && localX >= layout.commands.start && localX < layout.commands.end) {
     return { kind: "commands" };

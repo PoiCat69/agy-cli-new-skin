@@ -43,6 +43,8 @@ export interface PromptBoxProps {
   statusBadge?: string;
   statusBadgeColor?: string;
   hoveredFooterTarget?: PromptFooterTarget | null;
+  hoveredInput?: boolean;
+  hoverSurfaceColor?: string;
   footerStatusSlot?: React.ReactNode;
   footerFileSlot?: React.ReactNode;
   footerExtraSlot?: React.ReactNode;
@@ -71,17 +73,22 @@ export function PromptBox({
   statusBadge,
   statusBadgeColor,
   hoveredFooterTarget = null,
+  hoveredInput = false,
+  hoverSurfaceColor,
   footerStatusSlot,
   footerFileSlot,
   footerExtraSlot,
 }: PromptBoxProps) {
-  const effectiveWidth = Math.max(
-    18,
-    Math.min(
-      LAYOUT.HOME_PROMPT_MAX_WIDTH,
-      containerWidth ?? terminalWidth - (terminalWidth < 44 ? 2 : 6),
-    ),
-  );
+  const effectiveWidth =
+    containerWidth !== undefined
+      ? Math.max(18, containerWidth)
+      : Math.max(
+          18,
+          Math.min(
+            LAYOUT.HOME_PROMPT_MAX_WIDTH,
+            terminalWidth - (terminalWidth < 44 ? 2 : 6),
+          ),
+        );
   const padX = getPromptHorizontalPadding(terminalWidth);
   const innerWidth = Math.max(8, effectiveWidth - 1 - padX * 2);
 
@@ -127,7 +134,10 @@ export function PromptBox({
   const modeHovered = hoveredFooterTarget?.kind === "mode";
   const modelHovered = hoveredFooterTarget?.kind === "model";
   const effortHovered = hoveredFooterTarget?.kind === "effort";
+  const badgeHovered = hoveredFooterTarget?.kind === "badge";
+  const tabModeHovered = hoveredFooterTarget?.kind === "tab_mode";
   const commandsHovered = hoveredFooterTarget?.kind === "commands";
+  const activeSurface = hoveredInput && hoverSurfaceColor ? hoverSurfaceColor : surfaceColor;
 
   const renderMeta = () => {
     if (!footer.fittedMeta) return null;
@@ -175,16 +185,16 @@ export function PromptBox({
 
   const renderRightHint = () => {
     if (!footer.showRightHint) return null;
-    if (!commandsHovered) {
+    if (!tabModeHovered && !commandsHovered) {
       return <Text color={mono ? undefined : mutedColor}>{footer.rightHint}</Text>;
     }
-    const cmdLabel = "ctrl+p commands";
-    const idx = footer.rightHint.indexOf(cmdLabel);
+    const targetLabel = tabModeHovered ? "tab mode" : "ctrl+p commands";
+    const idx = footer.rightHint.indexOf(targetLabel);
     if (idx < 0) {
       return <Text color={mono ? undefined : mutedColor}>{footer.rightHint}</Text>;
     }
     const prefix = footer.rightHint.slice(0, idx);
-    const suffix = footer.rightHint.slice(idx + cmdLabel.length);
+    const suffix = footer.rightHint.slice(idx + targetLabel.length);
     return (
       <>
         {prefix ? <Text color={mono ? undefined : mutedColor}>{prefix}</Text> : null}
@@ -193,7 +203,7 @@ export function PromptBox({
           bold
           inverse={mono}
         >
-          {cmdLabel}
+          {targetLabel}
         </Text>
         {suffix ? <Text color={mono ? undefined : mutedColor}>{suffix}</Text> : null}
       </>
@@ -201,7 +211,7 @@ export function PromptBox({
   };
 
   return (
-    <Box width={effectiveWidth} flexDirection="column">
+    <Box width={effectiveWidth} flexDirection="column" flexShrink={0}>
       {/* Main prompt box: border kiri-saja (┃) warna aksen mode AGY */}
       <Box
         width={effectiveWidth}
@@ -211,8 +221,8 @@ export function PromptBox({
         borderTop={false}
         borderBottom={false}
         borderLeftColor={mono ? undefined : accentColor}
-        borderLeftBackgroundColor={mono ? undefined : surfaceColor}
-        backgroundColor={mono ? undefined : surfaceColor}
+        borderLeftBackgroundColor={mono ? undefined : activeSurface}
+        backgroundColor={mono ? undefined : activeSurface}
         paddingX={padX}
         paddingTop={1}
         flexDirection="column"
@@ -220,8 +230,15 @@ export function PromptBox({
         {lines.rows.map((row, idx) => (
           <Text
             key={idx}
-            color={mono ? undefined : lines.isPlaceholder ? mutedColor : textColor}
-            backgroundColor={mono ? undefined : surfaceColor}
+            color={
+              mono
+                ? undefined
+                : lines.isPlaceholder && !hoveredInput
+                  ? mutedColor
+                  : textColor
+            }
+            bold={mono && hoveredInput && lines.isPlaceholder}
+            backgroundColor={mono ? undefined : activeSurface}
             wrap="truncate-end"
           >
             {row}
@@ -234,13 +251,13 @@ export function PromptBox({
         <Text color={mono ? undefined : accentColor} backgroundColor={mono ? undefined : bgBase}>
           {capLeft}
         </Text>
-        <Text color={mono ? undefined : surfaceColor} backgroundColor={mono ? undefined : bgBase}>
+        <Text color={mono ? undefined : activeSurface} backgroundColor={mono ? undefined : bgBase}>
           {capFill.repeat(capWidth)}
         </Text>
       </Box>
 
       {/* Prompt footer line + slots */}
-      <Box width={effectiveWidth} flexDirection="row" paddingLeft={1}>
+      <Box width={effectiveWidth} height={1} overflow="hidden" flexShrink={0} flexDirection="row" paddingLeft={1}>
         <Spinner
           preset={spinnerPreset}
           color={accentColor}
@@ -258,9 +275,26 @@ export function PromptBox({
         </Text>
         {renderMeta()}
         {footer.fittedBadge ? (
-          <Text color={mono ? undefined : statusBadgeColor ?? mutedColor}>
-            {footer.fittedBadge}
-          </Text>
+          badgeHovered && footer.fittedBadge.startsWith(" ") ? (
+            <>
+              <Text>{" "}</Text>
+              <Text
+                color={mono ? undefined : statusBadgeColor ?? mutedColor}
+                bold
+                inverse={mono}
+              >
+                {footer.fittedBadge.slice(1)}
+              </Text>
+            </>
+          ) : (
+            <Text
+              color={mono ? undefined : statusBadgeColor ?? mutedColor}
+              bold={badgeHovered}
+              inverse={mono && badgeHovered}
+            >
+              {footer.fittedBadge}
+            </Text>
+          )
         ) : null}
         {footerStatusSlot}
         {footerFileSlot}

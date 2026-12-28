@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
-import { Text } from "ink";
+import { Box, Text } from "ink";
 import { blendHex } from "../core/color-engine.ts";
-import { ICONS, SPINNER_PRESETS, sampleSpinner } from "../core/motion.ts";
+import { ICONS, resolveSafeSpinnerAnimation, sampleSpinner } from "../core/motion.ts";
 
 export interface SpinnerProps {
   preset?: string;
@@ -20,42 +20,63 @@ export function Spinner({
   animations = true,
   mono = false,
 }: SpinnerProps) {
-  const [elapsedMs, setElapsedMs] = useState(0);
-  const resolvedAnim = mono
-    ? SPINNER_PRESETS.ascii
-    : (SPINNER_PRESETS[preset] ?? SPINNER_PRESETS["block-soft-slide"]);
+  const resolvedAnim = resolveSafeSpinnerAnimation(preset, { mono });
+  const initialSample = sampleSpinner(resolvedAnim, 0);
+  const [frame, setFrame] = useState<{ glyph: string; fg: string | undefined }>({
+    glyph: initialSample.glyph,
+    fg: mono ? undefined : blendHex(bgColor, color, initialSample.level),
+  });
 
   useEffect(() => {
     if (!active || !animations) {
-      setElapsedMs(0);
       return;
     }
     const start = Date.now();
-    const tickMs = Math.max(40, Math.min(120, resolvedAnim.interval));
+    const initial = sampleSpinner(resolvedAnim, 0);
+    const initialFg = mono ? undefined : blendHex(bgColor, color, initial.level);
+    setFrame((prev) =>
+      prev.glyph === initial.glyph && prev.fg === initialFg
+        ? prev
+        : { glyph: initial.glyph, fg: initialFg },
+    );
+    const tickMs = Math.max(80, Math.min(180, resolvedAnim.interval));
     const timer = setInterval(() => {
-      setElapsedMs(Date.now() - start);
+      const sample = sampleSpinner(resolvedAnim, Date.now() - start);
+      const nextFg = mono ? undefined : blendHex(bgColor, color, sample.level);
+      setFrame((prev) =>
+        prev.glyph === sample.glyph && prev.fg === nextFg
+          ? prev
+          : { glyph: sample.glyph, fg: nextFg },
+      );
     }, tickMs);
     return () => clearInterval(timer);
-  }, [active, animations, resolvedAnim]);
+  }, [active, animations, resolvedAnim, bgColor, color, mono]);
+
+  const fixedWidth = active && !animations ? (mono ? 5 : 3) : 1;
 
   if (!active) {
     return (
-      <Text color={mono ? undefined : color}>
-        {mono ? "*" : ICONS.activeSquare}
-      </Text>
+      <Box width={fixedWidth} height={1} flexShrink={0} overflow="hidden">
+        <Text color={mono ? undefined : color}>
+          {mono ? "*" : ICONS.activeSquare}
+        </Text>
+      </Box>
     );
   }
 
   if (!animations) {
     return (
-      <Text color={mono ? undefined : color}>
-        {mono ? "[...]" : `[${ICONS.reducedMotionEllipsis}]`}
-      </Text>
+      <Box width={fixedWidth} height={1} flexShrink={0} overflow="hidden">
+        <Text color={mono ? undefined : color}>
+          {mono ? "[...]" : `[${ICONS.reducedMotionEllipsis}]`}
+        </Text>
+      </Box>
     );
   }
 
-  const sample = sampleSpinner(resolvedAnim, elapsedMs);
-  const fg = mono ? undefined : blendHex(bgColor, color, sample.level);
-
-  return <Text color={fg}>{sample.glyph}</Text>;
+  return (
+    <Box width={fixedWidth} height={1} flexShrink={0} overflow="hidden">
+      <Text color={frame.fg}>{frame.glyph}</Text>
+    </Box>
+  );
 }

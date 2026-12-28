@@ -18,6 +18,27 @@ export const AGY_FLAG_BADGES = {
   skipPermissions: { hue: "red" as const, label: "unsafe" },
 };
 
+/** User-facing OpenCode-style mode label (`auto` -> `Build`, `plan` -> `Plan`) */
+export function formatAgyModeLabel(mode: AgyMode): string {
+  if (mode === "auto") return "Build";
+  if (mode === "plan") return "Plan";
+  return "accept-edits";
+}
+
+/** OpenCode-style `Tab` toggle: switches cleanly between `Build` (`auto`) and `Plan` (`plan`) */
+export function togglePlanBuildMode(current: AgyMode): AgyMode {
+  return current === "plan" ? "auto" : "plan";
+}
+
+/** Parse user/CLI mode input accepting `build` as an alias for `auto` */
+export function parseAgyModeInput(raw: string): AgyMode | null {
+  const norm = raw.trim().toLowerCase();
+  if (norm === "build" || norm === "auto") return "auto";
+  if (norm === "plan") return "plan";
+  if (norm === "accept-edits" || norm === "accept" || norm === "edits") return "accept-edits";
+  return null;
+}
+
 export interface AgySessionOptions {
   addDirs?: string[];
   agent?: string;

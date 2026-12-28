@@ -121,6 +121,41 @@ export const SPINNER_PRESETS: Record<string, SpinnerAnimation> = {
   line: { frames: ["|", "/", "-", "\\"], interval: 120 },
 };
 
+/** Returns true when a spinner animation uses astral-plane code points (> U+FFFF) such as Unicode 16.0 octants */
+export function hasAstralGlyphs(anim: SpinnerAnimation): boolean {
+  const check = (frames?: string[]) =>
+    Boolean(frames?.some((f) => [...f].some((ch) => (ch.codePointAt(0) ?? 0) > 0xffff)));
+  return check(anim.frames) || check(anim.intro?.frames);
+}
+
+/**
+ * Resolve a terminal-safe spinner animation.
+ * On win32/ConPTY, astral Unicode 16.0 octants (U+1FBE6/U+1FBE7) can render with mismatched
+ * cell widths or tofu fallback, causing the PromptBox footer row to twitch while busy.
+ * Set `AGYUI_OCTANT_SPINNER=1` to force octants on Windows, or `=0` to disable them elsewhere.
+ */
+export function resolveSafeSpinnerAnimation(
+  preset: string,
+  opts: { mono?: boolean; platform?: string; allowOctants?: boolean } = {},
+): SpinnerAnimation {
+  if (opts.mono) return SPINNER_PRESETS.ascii;
+  const anim = SPINNER_PRESETS[preset] ?? SPINNER_PRESETS["block-soft-slide"];
+  const platform = opts.platform ?? process.platform;
+  const envFlag = process.env.AGYUI_OCTANT_SPINNER;
+  const allowOctants =
+    opts.allowOctants !== undefined
+      ? opts.allowOctants
+      : envFlag === "1"
+        ? true
+        : envFlag === "0"
+          ? false
+          : platform !== "win32";
+  if (!allowOctants && hasAstralGlyphs(anim)) {
+    return SPINNER_PRESETS["quadrant-orbit"];
+  }
+  return anim;
+}
+
 /** Sampler frame eksak dengan intro + adaptive pacing curve (fungsi y di chunk-wgrvy77c.js) */
 export function sampleSpinner(anim: SpinnerAnimation, elapsedMs: number): {
   glyph: string;

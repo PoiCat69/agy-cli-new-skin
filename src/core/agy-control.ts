@@ -199,6 +199,39 @@ export function renderBrailleSparkline(
   return out;
 }
 
+/**
+ * Render an inline progress bar split into filled and empty segments.
+ * Guarantees `[...filled].length + [...empty].length === width`.
+ * Uses pure 7-bit ASCII `#`/`-` in `--mono` and `█`/`▌`/`░` in color mode.
+ */
+export function renderQuotaBarParts(
+  fraction: number,
+  width: number,
+  mono = false,
+): { filled: string; empty: string } {
+  const safeWidth = Number.isFinite(width) ? Math.max(0, Math.floor(width)) : 0;
+  if (safeWidth === 0) return { filled: "", empty: "" };
+  const clamped = Number.isFinite(fraction) ? Math.max(0, Math.min(1, fraction)) : 0;
+
+  if (mono) {
+    const filledCount = Math.round(clamped * safeWidth);
+    return {
+      filled: "#".repeat(filledCount),
+      empty: "-".repeat(safeWidth - filledCount),
+    };
+  }
+
+  const exact = clamped * safeWidth;
+  const full = Math.floor(exact);
+  const rem = exact - full;
+  const hasHalf = full < safeWidth && rem >= 0.5;
+  const emptyCount = Math.max(0, safeWidth - full - (hasHalf ? 1 : 0));
+  return {
+    filled: "\u2588".repeat(full) + (hasHalf ? "\u258c" : ""),
+    empty: "\u2591".repeat(emptyCount),
+  };
+}
+
 function runAgySubcommand(args: string[], timeoutMs = 8000): Promise<string> {
   return new Promise((resolve) => {
     execFile(
@@ -234,6 +267,26 @@ export async function fetchAgyConversations(): Promise<AgyConversationItem[]> {
 export async function fetchAgyMcpServers(): Promise<AgyMcpItem[]> {
   const out = await runAgySubcommand(["mcp", "list"], 8000);
   return parseAgyMcpOutput(out);
+}
+
+export async function toggleAgyMcpServer(
+  name: string,
+  enable: boolean,
+): Promise<{ ok: boolean; error?: string }> {
+  return new Promise((resolve) => {
+    execFile(
+      "agy",
+      ["mcp", enable ? "enable" : "disable", name],
+      { timeout: 8000, windowsHide: true, maxBuffer: 1024 * 1024 },
+      (err, _stdout, stderr) => {
+        if (err) {
+          resolve({ ok: false, error: (stderr || err.message || "Unknown error").trim() });
+          return;
+        }
+        resolve({ ok: true });
+      },
+    );
+  });
 }
 
 const IGNORED_DIRS = new Set(["node_modules", ".git", "dist", "build", ".next", ".turbo", "coverage"]);

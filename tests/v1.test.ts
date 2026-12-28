@@ -5,12 +5,20 @@ import path from "node:path";
 import test from "node:test";
 import {
   buildAgyPrintStreamArgs,
+  formatAgyModeLabel,
+  parseAgyModeInput,
   parseAgyNdjsonLine,
   reconcileModelAndEffort,
   splitModelIdAndEffort,
   stripModelEffortLabel,
+  togglePlanBuildMode,
 } from "../src/core/agy-bridge.ts";
 import { monoSanitize } from "../src/core/frontend-modes.ts";
+import {
+  SPINNER_PRESETS,
+  hasAstralGlyphs,
+  resolveSafeSpinnerAnimation,
+} from "../src/core/motion.ts";
 import {
   AgyAcpClient,
   buildUnifiedDiffText,
@@ -27,6 +35,7 @@ import {
   parseAgyModelsOutput,
   parseAgyUsageJson,
   renderBrailleSparkline,
+  renderQuotaBarParts,
   scanWorkspaceFiles,
 } from "../src/core/agy-control.ts";
 import {
@@ -57,6 +66,7 @@ import {
   processPastedText,
   pushUndoSnapshot,
   redoComposer,
+  resolveCursorPosAtVisualPos,
   resolveExternalEditorCommand,
   undoComposer,
 } from "../src/core/composer.ts";
@@ -88,9 +98,16 @@ import {
   parseInlineMarkdown,
 } from "../src/core/markdown-parser.ts";
 import {
+  computeBottomBarLayout,
+  computeFindBarLayout,
+  computePlanBarLayout,
   extractF1KeyEvents,
   hitTestAutocomplete,
+  hitTestBottomBar,
+  hitTestFindBar,
+  hitTestModalRect,
   hitTestPermissionDock,
+  hitTestPlanBar,
   hitTestPromptFooter,
   hitTestTranscriptScrollbar,
 } from "../src/core/mouse.ts";
@@ -1135,9 +1152,17 @@ test("layout & mouse: scrollbar metrics, PromptFooter, PermissionDock, Autocompl
     animations: false,
   });
   assert.deepEqual(hitTestPromptFooter(footer.mode.start, footer), { kind: "mode" });
+  assert.deepEqual(hitTestPromptFooter(footer.mode.end - 1, footer), { kind: "mode" });
   assert.deepEqual(hitTestPromptFooter(footer.model!.start, footer), { kind: "model" });
   assert.deepEqual(hitTestPromptFooter(footer.effort!.start, footer), { kind: "effort" });
+  assert.ok(footer.tabMode, "Expected tabMode span when rightHint is shown");
+  assert.deepEqual(hitTestPromptFooter(footer.tabMode!.start, footer), { kind: "tab_mode" });
+  assert.deepEqual(hitTestPromptFooter(footer.tabMode!.end - 1, footer), { kind: "tab_mode" });
   assert.deepEqual(hitTestPromptFooter(footer.commands!.start, footer), { kind: "commands" });
+  // Separators and gaps return null
+  assert.equal(hitTestPromptFooter(footer.mode.end + 1, footer), null);
+  assert.equal(hitTestPromptFooter(footer.tabMode!.end + 1, footer), null);
+  assert.equal(hitTestPromptFooter(footer.effort!.end + 1, footer), null);
 
   assert.equal(
     hitTestPermissionDock(5, 4, {
@@ -1455,4 +1480,360 @@ test("v0.3 clipboard, transcript-tools, snippets, config, diagnostics & F1 parse
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
+});
+
+test("agy-control: renderQuotaBarParts invariants, clamping & mono ASCII safety", () => {
+  assert.deepEqual(renderQuotaBarParts(0, 10, false), { filled: "", empty: "\u2591".repeat(10) });
+  assert.deepEqual(renderQuotaBarParts(1, 10, false), { filled: "\u2588".repeat(10), empty: "" });
+  assert.deepEqual(renderQuotaBarParts(0, 0, false), { filled: "", empty: "" });
+
+  for (const frac of [-0.5, 0, 0.25, 0.56, 0.88, 1, 1.5, Number.NaN]) {
+    const colorBar = renderQuotaBarParts(frac, 12, false);
+    assert.equal([...colorBar.filled].length + [...colorBar.empty].length, 12);
+    const monoBar = renderQuotaBarParts(frac, 12, true);
+    assert.equal([...monoBar.filled].length + [...monoBar.empty].length, 12);
+    assert.equal(/[^\x20-\x7e]/.test(monoBar.filled + monoBar.empty), false);
+  }
+
+  const halfBar = renderQuotaBarParts(0.56, 10, false);
+  assert.equal(halfBar.filled.includes("\u258c"), true);
+  assert.equal(renderQuotaBarParts(0.88, 10, true).filled, "#########");
+  assert.equal(renderQuotaBarParts(0.88, 10, true).empty, "-");
+});
+
+test("composer: resolveCursorPosAtVisualPos handles empty, mid-text, cursor glyph, multiline, wrap & clamping", () => {
+  // Empty input always resolves to 0
+  assert.equal(
+    resolveCursorPosAtVisualPos({
+      value: "",
+      cursorPos: 0,
+      innerWidth: 20,
+      cursorGlyph: "\u258f",
+      rowIndex: 0,
+      colIndex: 5,
+    }),
+    0,
+  );
+
+  // Single line with cursor inside ("he|llo")
+  assert.equal(
+    resolveCursorPosAtVisualPos({
+      value: "hello",
+      cursorPos: 2,
+      innerWidth: 20,
+      cursorGlyph: "\u258f",
+      rowIndex: 0,
+      colIndex: 0,
+    }),
+    0,
+  );
+  assert.equal(
+    resolveCursorPosAtVisualPos({
+      value: "hello",
+      cursorPos: 2,
+      innerWidth: 20,
+      cursorGlyph: "\u258f",
+      rowIndex: 0,
+      colIndex: 2, // click on cursor glyph
+    }),
+    2,
+  );
+  assert.equal(
+    resolveCursorPosAtVisualPos({
+      value: "hello",
+      cursorPos: 2,
+      innerWidth: 20,
+      cursorGlyph: "\u258f",
+      rowIndex: 0,
+      colIndex: 4, // 'l' after cursor -> orig 3
+    }),
+    3,
+  );
+  assert.equal(
+    resolveCursorPosAtVisualPos({
+      value: "hello",
+      cursorPos: 2,
+      innerWidth: 20,
+      cursorGlyph: "\u258f",
+      rowIndex: 0,
+      colIndex: 99, // past end of line
+    }),
+    5,
+  );
+
+  // Multiline with empty middle line ("ab\n\ncd")
+  assert.equal(
+    resolveCursorPosAtVisualPos({
+      value: "ab\n\ncd",
+      cursorPos: 6,
+      innerWidth: 20,
+      cursorGlyph: "\u258f",
+      rowIndex: 1,
+      colIndex: 3,
+    }),
+    3,
+  );
+  assert.equal(
+    resolveCursorPosAtVisualPos({
+      value: "ab\n\ncd",
+      cursorPos: 6,
+      innerWidth: 20,
+      cursorGlyph: "\u258f",
+      rowIndex: 2,
+      colIndex: 1,
+    }),
+    5,
+  );
+
+  // Hard-wrapped line & row clamping (paddingTop = -1, bottom cap = 99)
+  assert.equal(
+    resolveCursorPosAtVisualPos({
+      value: "abcdefghij",
+      cursorPos: 10,
+      innerWidth: 4,
+      cursorGlyph: "\u258f",
+      rowIndex: -1, // paddingTop clamps to row 0
+      colIndex: 2,
+    }),
+    2,
+  );
+  assert.equal(
+    resolveCursorPosAtVisualPos({
+      value: "abcdefghij",
+      cursorPos: 10,
+      innerWidth: 4,
+      cursorGlyph: "\u258f",
+      rowIndex: 1,
+      colIndex: 1,
+    }),
+    5,
+  );
+  assert.equal(
+    resolveCursorPosAtVisualPos({
+      value: "abcdefghij",
+      cursorPos: 10,
+      innerWidth: 4,
+      cursorGlyph: "\u258f",
+      rowIndex: 99, // bottom cap clamps to last row
+      colIndex: 99,
+    }),
+    10,
+  );
+});
+
+test("mouse: hitTestModalRect, bottom bar, find bar & narrow PromptFooter model/badge spans", () => {
+  // 1. hitTestModalRect for picker, keys, and preview (color & mono)
+  const pickerRect = { x: 10, y: 4, width: 60, height: 15 };
+  assert.deepEqual(hitTestModalRect(5, 5, pickerRect, { kind: "picker", visibleCount: 4 }), {
+    kind: "outside",
+  });
+  // close label "esc" sits at cols [rect.x+width-2-3 .. rect.x+width-2) = [65..68) -> 1-based [66..68]
+  assert.deepEqual(hitTestModalRect(66, 6, pickerRect, { kind: "picker", closeLabel: "esc", visibleCount: 4 }), {
+    kind: "close",
+  });
+  // option 0 sits at rect.y + 5 = 9 -> 1-based row 10
+  assert.deepEqual(hitTestModalRect(20, 10, pickerRect, { kind: "picker", visibleCount: 4 }), {
+    kind: "option",
+    visibleIndex: 0,
+  });
+  assert.deepEqual(hitTestModalRect(20, 13, pickerRect, { kind: "picker", visibleCount: 4 }), {
+    kind: "option",
+    visibleIndex: 3,
+  });
+  assert.deepEqual(hitTestModalRect(20, 14, pickerRect, { kind: "picker", visibleCount: 4 }), {
+    kind: "inside",
+  });
+  // mono border shifts title row & close label by 1 cell inward
+  assert.deepEqual(
+    hitTestModalRect(65, 7, pickerRect, { kind: "picker", closeLabel: "esc", mono: true, visibleCount: 4 }),
+    { kind: "close" },
+  );
+  // keys modal closeLabel "esc / F1"
+  assert.deepEqual(hitTestModalRect(62, 6, pickerRect, { kind: "keys", closeLabel: "esc / F1" }), {
+    kind: "close",
+  });
+  // preview modal expand_paste footer action
+  const previewRect = { x: 10, y: 4, width: 80, height: 16 };
+  // footerRow = 4 + 16 - 2 = 18 (1-based row 19); localContentX = col0 - 12
+  assert.deepEqual(
+    hitTestModalRect(12 + 18 + 1, 19, previewRect, {
+      kind: "preview",
+      footerActionSpan: { start: 18, end: 33 },
+    }),
+    { kind: "action", action: "expand_paste" },
+  );
+
+  // 2. computeBottomBarLayout & hitTestBottomBar (color, mono, narrow clipping)
+  const wideBar = computeBottomBarLayout({
+    cols: 120,
+    padX: 2,
+    gitBranch: "main",
+    gitDirtyCount: 3,
+    cwd: "C:/repo/demo",
+    themeName: "tokyonight",
+    transportLabel: "acp",
+    diffMode: "unified",
+    updateHint: "update v0.4.0",
+    mono: false,
+  });
+  assert.ok(wideBar.gitSpan && wideBar.cwdSpan && wideBar.themeSpan && wideBar.transportSpan && wideBar.diffSpan && wideBar.updateSpan);
+  assert.equal(hitTestBottomBar(wideBar.gitSpan!.start, wideBar), "git");
+  assert.equal(hitTestBottomBar(wideBar.cwdSpan!.start, wideBar), "cwd");
+  assert.equal(hitTestBottomBar(wideBar.themeSpan!.start, wideBar), "theme");
+  assert.equal(hitTestBottomBar(wideBar.transportSpan!.start, wideBar), "transport");
+  assert.equal(hitTestBottomBar(wideBar.diffSpan!.start, wideBar), "diff");
+  assert.equal(hitTestBottomBar(wideBar.updateSpan!.start, wideBar), "update");
+  assert.equal(hitTestBottomBar(wideBar.themeSpan!.end, wideBar), null); // separator gap
+
+  const monoBar = computeBottomBarLayout({
+    cols: 100,
+    padX: 2,
+    gitBranch: "feat/x",
+    gitDirtyCount: 1,
+    cwd: "C:/repo",
+    themeName: "agy-opencode",
+    transportLabel: "acp",
+    diffMode: "split",
+    mono: true,
+  });
+  assert.equal(/[^\x20-\x7e]/.test(monoBar.leftText + monoBar.rightText), false);
+  assert.equal(monoBar.gitSpan?.text.startsWith("git:"), true);
+
+  const narrowBar = computeBottomBarLayout({
+    cols: 40,
+    padX: 1,
+    gitBranch: "main",
+    gitDirtyCount: 0,
+    cwd: "C:/very/long/path",
+    themeName: "tokyonight",
+    transportLabel: "acp",
+    diffMode: "unified",
+    mono: false,
+  });
+  assert.equal([...narrowBar.leftText].length + [...narrowBar.rightText].length <= 40, true);
+
+  // 3. computeFindBarLayout & hitTestFindBar
+  const wideFind = computeFindBarLayout({ width: 80, mono: false });
+  assert.equal(wideFind.showHint, true);
+  assert.equal(hitTestFindBar(wideFind.inputSpan.start, wideFind), "input");
+  assert.equal(hitTestFindBar(wideFind.nextSpan!.start, wideFind), "next");
+  assert.equal(hitTestFindBar(wideFind.prevSpan!.start, wideFind), "prev");
+  assert.equal(hitTestFindBar(wideFind.closeSpan!.start, wideFind), "close");
+  assert.equal(hitTestFindBar(wideFind.nextSpan!.end, wideFind), null);
+
+  const narrowFind = computeFindBarLayout({ width: 44, mono: true });
+  assert.equal(narrowFind.showHint, false);
+  assert.equal(narrowFind.nextSpan, null);
+  assert.equal(hitTestFindBar(5, narrowFind), "input");
+
+  // 4. Narrow PromptFooter keeps model span (when effort empty) & badge span
+  const narrowFooter = computePromptFooterLayout({
+    effectiveWidth: 28,
+    modeLabel: "plan",
+    modelLabel: "gemini-very-long-model",
+    effortLabel: "",
+    statusBadge: "sandbox",
+    mono: false,
+  });
+  assert.ok(narrowFooter.model, "Expected narrow model span when effort is empty");
+  assert.ok(narrowFooter.badge, "Expected badge span when statusBadge is set");
+  assert.deepEqual(hitTestPromptFooter(narrowFooter.model!.start, narrowFooter), { kind: "model" });
+  assert.deepEqual(hitTestPromptFooter(narrowFooter.badge!.start, narrowFooter), { kind: "badge" });
+});
+
+test("motion: hasAstralGlyphs & resolveSafeSpinnerAnimation prevent astral octants on win32", () => {
+  assert.equal(hasAstralGlyphs(SPINNER_PRESETS["block-soft-slide"]), true);
+  assert.equal(hasAstralGlyphs(SPINNER_PRESETS["quadrant-orbit"]), false);
+  assert.equal(hasAstralGlyphs(SPINNER_PRESETS.ascii), false);
+
+  const prevEnv = process.env.AGYUI_OCTANT_SPINNER;
+  delete process.env.AGYUI_OCTANT_SPINNER;
+  try {
+    assert.equal(
+      resolveSafeSpinnerAnimation("block-soft-slide", { platform: "win32" }),
+      SPINNER_PRESETS["quadrant-orbit"],
+    );
+    assert.equal(
+      resolveSafeSpinnerAnimation("block-soft-slide", { platform: "darwin" }),
+      SPINNER_PRESETS["block-soft-slide"],
+    );
+    assert.equal(
+      resolveSafeSpinnerAnimation("block-soft-slide", { platform: "linux" }),
+      SPINNER_PRESETS["block-soft-slide"],
+    );
+    assert.equal(
+      resolveSafeSpinnerAnimation("block-soft-slide", { platform: "win32", allowOctants: true }),
+      SPINNER_PRESETS["block-soft-slide"],
+    );
+    assert.equal(
+      resolveSafeSpinnerAnimation("block-soft-slide", { platform: "win32", mono: true }),
+      SPINNER_PRESETS.ascii,
+    );
+  } finally {
+    if (prevEnv === undefined) delete process.env.AGYUI_OCTANT_SPINNER;
+    else process.env.AGYUI_OCTANT_SPINNER = prevEnv;
+  }
+});
+
+test("mouse: hitTestModalRect supports picker footerActionSpan (MCP disconnect/connect)", () => {
+  const rect = { x: 20, y: 5, width: 60, height: 14 };
+  // innerW = 60 - 4 = 56; "disconnect space" is 16 chars -> [40..56)
+  // footerRow = 5 + 14 - 2 = 17 (1-based row 18); localContentX = col0 - 22
+  assert.deepEqual(
+    hitTestModalRect(22 + 44 + 1, 18, rect, {
+      kind: "picker",
+      visibleCount: 2,
+      footerActionSpan: { start: 40, end: 56 },
+    }),
+    { kind: "action", action: "picker_footer" },
+  );
+  assert.deepEqual(
+    hitTestModalRect(22 + 10 + 1, 18, rect, {
+      kind: "picker",
+      visibleCount: 2,
+      footerActionSpan: { start: 40, end: 56 },
+    }),
+    { kind: "inside" },
+  );
+  // mono shifts border by +1 -> innerW = 54, localContentX = col0 - 23, footerRow = 16 (1-based row 17)
+  assert.deepEqual(
+    hitTestModalRect(23 + 42 + 1, 17, rect, {
+      kind: "picker",
+      mono: true,
+      visibleCount: 2,
+      footerActionSpan: { start: 38, end: 54 },
+    }),
+    { kind: "action", action: "picker_footer" },
+  );
+});
+
+test("plan/build: mode label, Tab toggle, parseAgyModeInput & plan handoff bar hit-test", () => {
+  assert.equal(formatAgyModeLabel("auto"), "Build");
+  assert.equal(formatAgyModeLabel("plan"), "Plan");
+  assert.equal(formatAgyModeLabel("accept-edits"), "accept-edits");
+
+  assert.equal(togglePlanBuildMode("auto"), "plan");
+  assert.equal(togglePlanBuildMode("plan"), "auto");
+  assert.equal(togglePlanBuildMode("accept-edits"), "plan");
+
+  assert.equal(parseAgyModeInput("build"), "auto");
+  assert.equal(parseAgyModeInput("Build"), "auto");
+  assert.equal(parseAgyModeInput("auto"), "auto");
+  assert.equal(parseAgyModeInput("plan"), "plan");
+  assert.equal(parseAgyModeInput("accept-edits"), "accept-edits");
+  assert.equal(parseAgyModeInput("invalid"), null);
+
+  const wide = computePlanBarLayout({ width: 72, mono: false });
+  assert.equal(wide.compact, false);
+  assert.equal(wide.buildLabel, "[Build & Execute]");
+  assert.equal(wide.dismissLabel, "[Dismiss]");
+  assert.equal(hitTestPlanBar(wide.buildSpan.start, wide), "build");
+  assert.equal(hitTestPlanBar(wide.dismissSpan.start, wide), "dismiss");
+  assert.equal(hitTestPlanBar(wide.buildSpan.end, wide), null);
+
+  const narrowMono = computePlanBarLayout({ width: 38, mono: true });
+  assert.equal(narrowMono.compact, true);
+  assert.equal(narrowMono.buildLabel, "[Build]");
+  assert.equal(/[^\x20-\x7e]/.test(narrowMono.prefixText + narrowMono.buildLabel + narrowMono.dismissLabel), false);
+  assert.equal(hitTestPlanBar(narrowMono.buildSpan.start, narrowMono), "build");
 });

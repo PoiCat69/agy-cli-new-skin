@@ -39,7 +39,7 @@ Antarmuka CLI tradisional dan TUI generik kerap menghadapi empat kelemahan utama
 
 ## 2. Tujuan, Non-Tujuan & Metrik Keberhasilan (Goals, Non-Goals & KPIs)
 
-### 2.1 Goals (G1–G7)
+### 2.1 Goals (G1–G8)
 
 | ID | Tujuan | Deskripsi Ringkas |
 | --- | --- | --- |
@@ -50,6 +50,7 @@ Antarmuka CLI tradisional dan TUI generik kerap menghadapi empat kelemahan utama
 | **G5** | **Micro-Interactions & Sonic Attention** | Menerapkan 20 preset spinner `1×1` + *adaptive pacing*, `title_shimmer` `60 FPS`, ikon geometris tanpa Nerd Font, dan 5 trigger audio notifikasi perhatian. |
 | **G6** | **Standalone Preview & Testability** | Menyediakan *harness* `preview.mjs` zero-dependency yang dapat diuji secara otomatis pada matriks lebar × mode (`--light`, `--mono`, `--mode=auto|plan|accept-edits`) serta mudah diverifikasi di TTY nyata. |
 | **G7** | **Integrasi Non-Invasif ke AGY CLI v1.6.4** | Menghubungkan seluruh tampilan OpenCode-style ke `agy.exe` `v1.6.4` melalui protokol resmi `agy acp --stdio` (JSON-RPC 2.0), fallback `stream-json` (NDJSON), dan *control-plane CLI queries* (`models`, `agents`, `conversations`, `agentview`, `usage`, `mcp`, `plugin`, `server`). |
+| **G8** | **Interaksi Kursor Mouse Menyeluruh** | Memastikan setiap elemen UI interaktif di mode Fullscreen (Home, Session, `PromptBox`, Sidebar, Transcript, serta seluruh overlay/modal) dapat dioperasikan dengan kursor mouse melalui SGR 1006 (*hover*, klik, Shift/right-click, & *scroll wheel*), dengan opsi `/mouse off` / `--no-mouse` untuk seleksi drag native dan preservasi *native scrollback* pada mode `--mini`. |
 
 ### 2.2 Non-Goals (NG1–NG6)
 
@@ -226,6 +227,28 @@ Antarmuka CLI tradisional dan TUI generik kerap menghadapi empat kelemahan utama
   - `buildAgyStreamJsonArgs` selalu diawali `["-p", "--input-format", "stream-json", "--output-format", "stream-json"]` dan meneruskan `--server` (`attach`) atau `--no-server` (`embedded`) secara akurat.
   - `parseAgyNdjsonLine` tidak pernah melempar *exception* pada input string kosong atau JSON korup, serta mem-parse seluruh 8 tipe `AgyUiEvent` dengan benar.
 
+### FR-10 — Interaksi Kursor Mouse Menyeluruh (Universal Mouse Interactivity, SGR 1006)
+- **Prioritas:** `P0`
+- **Referensi Implementasi:** `src/core/mouse.ts`, `src/core/composer.ts`, `src/components/PromptBox.tsx`, `src/components/Sidebar.tsx`, `src/App.tsx`
+- **Prinsip Utama:** **Setiap elemen UI interaktif di mode Fullscreen wajib dapat berinteraksi penuh dengan kursor mouse** (*hover* dengan umpan balik visual, klik kiri, Shift+klik / klik kanan kontekstual, dan *scroll wheel*) dengan koordinat presisi berbasis pengukuran layout Yoga (`measureElement`) agar tetap akurat di dimensi terminal ganjil maupun setelah *resize*. Setiap kontrol, widget, atau *bar* interaktif baru yang ditambahkan di masa depan wajib langsung mendukung interaksi kursor mouse secara *default*.
+- **Cakupan Wajib:**
+  1. **`PromptBox` (Home & Session):**
+     - **Area input (*text box*):** *hover* menyorot permukaan latar (`raised.high`), *half-block cap* (`▀`), dan teks *placeholder* (`bold` pada `--mono`); klik memfokuskan composer (keluar dari `shell`/`find`), membuka pratinjau *chip* `[Pasted N lines]` jika terkena *chip*, dan memindahkan kursor teks tepat ke `(row, col)` visual yang diklik (termasuk baris kosong & *hard-wrap*); *scroll wheel* pada input multi-baris menggerakkan kursor secara vertikal.
+     - **Footer `PromptBox`:** seluruh kontrol — `▪ mode` (termasuk awalan ikon/indikator), `model`, `effort`, `tab mode`, dan `ctrl+p commands` — memiliki *hit-span*, *hover highlight* (`accentColor` / `inverse` pada `--mono`), dan aksi klik (`cycleMode()`, Model Picker, Effort Picker, Command Palette).
+  2. **Sidebar & Right Pane:** tab (`info`, `agents`, `shell`, `^]`), judul sesi (`/sessions`), segmen terpisah `mode` / `effort` / `diff`, `model`, `transport`, `thinking` (*toggle* visibilitas), `context` (rincian penggunaan), header & bucket `Quota` + *hover* sampel titik sparkline Braille, header & item `MCP`, daftar `Modified` files (klik melampirkan `@path`, Shift+klik / klik kanan membuka pratinjau `git diff`), daftar percakapan di tab `agents` (hover, klik resume, *scroll wheel*), dan area `shell` (klik fokus & *scroll wheel*).
+  3. **Transcript & Konten Kaya:** *scroll wheel* berbasis baris (*non-yanking sticky scroll* saat sedang membaca ke atas), klik & *drag* jalur *scrollbar* vertikal 1-kolom, *hover* & klik *pill* `↓ New messages` / `[scrolled -NL]` untuk kembali ke bawah, *badge* klik `[#N copy]` pada header setiap blok kode, *footer* diff yang dapat di-*expand*/*collapse*, serta *chip* `▸ Thinking · Ctrl+O` / header `▾ Thinking` yang dapat di-*toggle*.
+  4. **Overlay, Popover, Find Bar, Bottom Status Bar, Antrean & Banner:** `ModalPicker` (termasuk live preview `/theme`, *hover*, *scroll wheel*, klik opsi, *hover* & klik `esc` atau di luar modal untuk menutup), `ShortcutsModal` & `PreviewModal` (*scroll wheel*, *hover* & klik tutup/luar, serta klik `e expand inline` pada pratinjau *paste*), `AutocompletePopover` (hover & klik item `/` / `@` / argumen), `PermissionDock` (hover & klik tombol `[1]`–`[N]`), *chip* `Queued (N)` (*hover* & klik mengembalikan prompt terbaru ke composer), `Find` bar `Ctrl+F` (*hover* & klik input, `Enter/n next`, `N prev`, `Esc close`), *bottom status bar* (*hover* & klik `git`, `cwd`, `theme`, `transport`, `diff`, `update`), `ToastNotification` (*hover-to-pause* & klik untuk menutup tanpa *click-through*), dan banner *preflight* `[dismiss]` (tanpa menggeser koordinat Sidebar).
+  5. **Kompatibilitas, Keamanan Stream & *Escape Hatch*:**
+     - Pelacakan SGR 1006 (`\x1b[?1000h\x1b[?1003h\x1b[?1006h`) hanya aktif pada mode **Fullscreen** (mode `--mini` tetap menjaga *native scrollback*).
+     - Urutan escape SGR dicegat di `attachStdinInterceptor` sebelum masuk ke `useInput` Ink agar tidak ada fragmen `[<...` yang bocor ke input prompt, modal, atau shell.
+     - Pelacakan mouse wajib dimatikan bersih (`\x1b[?1006l\x1b[?1003l\x1b[?1000l`) saat keluar, `SIGINT`/`SIGTERM`, membuka editor eksternal (`$EDITOR`), berpindah ke `--mini`, maupun saat `/mouse off` / `--no-mouse` diaktifkan.
+     - Paritas keyboard penuh dan kepatuhan *pure 7-bit ASCII* pada mode `--mono` tetap terjaga.
+- **Acceptance Criteria (AC):**
+  - Pada layar **Home** maupun **Session** — termasuk dimensi terminal ganjil (mis. `119×27`) — *hover* dan klik pada *text box*, `mode` (`plan`), `model`, `effort`, *badge* keamanan, `tab mode`, dan `ctrl+p commands` tepat sasaran tanpa pergeseran koordinat.
+  - Seluruh elemen interaktif di Sidebar (termasuk saat banner *preflight* tampil), Transcript (termasuk *drag* scrollbar, *toggle* thinking chip/header), `PermissionDock`, `AutocompletePopover`, `Queued`, `Find` bar, *bottom status bar*, banner *preflight*, `ToastNotification` (*hover-to-pause* & klik tutup tanpa *click-through*), dan seluruh Modal (`ModalPicker`, `ShortcutsModal`, `PreviewModal` + `e expand inline`) merespons *hover*, klik, dan *scroll wheel* sesuai cakupan di atas.
+  - `0` fragmen escape mouse (`[<...`) bocor ke teks prompt, modal, atau input shell.
+  - Saat `/mouse off`, `--no-mouse`, `--mini`, keluar normal, atau `SIGINT`/`SIGTERM`, `DISABLE_SGR_MOUSE` dikirim dengan bersih dan seleksi *drag* native terminal kembali berfungsi.
+
 ---
 
 ## 5. Persyaratan Non-Fungsional (NFR-01 s.d. NFR-05)
@@ -234,8 +257,8 @@ Antarmuka CLI tradisional dan TUI generik kerap menghadapi empat kelemahan utama
 | --- | --- | --- |
 | **NFR-01** | **Performa** | Loop render menargetkan `30 FPS` dan membatasi puncak di `60 FPS` (termasuk `title_shimmer`). Tidak boleh ada *memory leak* dari `setInterval`, *resize listener*, atau *offscreen buffer* yang tidak dibersihkan saat unmount/exit. |
 | **NFR-02** | **Kompatibilitas Terminal** | Berjalan baik di Windows Terminal, WezTerm, Ghostty, Kitty, Alacritty, iTerm2, `tmux`, dan SSH. Degradasi warna berlangsung mulus: TrueColor (`24-bit`) → OKLab 256-color → `--mono` (`7-bit ASCII`). |
-| **NFR-03** | **Aksesibilitas** | Pasangan teks primer/muted memenuhi standar kontras **WCAG 2.1**. Menyediakan mode `animations: false` (*reduced motion*), mode `--mono`, serta navigasi keyboard lengkap (`Esc`, `Tab`, `Ctrl+P`, panah / `j`/`k`) tanpa ketergantungan mouse. |
-| **NFR-04** | **Keandalan & Edge-Case Safety** | Menjamin *zero horizontal overflow* pada lebar `20..140+` col, perlindungan terhadap `NaN` di seluruh *color math*, deteksi *circular alias* pada token resolver, dan pemulihan kursor terminal `\x1b[?25h` saat exit normal maupun sinyal interupsi (`SIGINT`/`SIGTERM`). |
+| **NFR-03** | **Aksesibilitas** | Pasangan teks primer/muted memenuhi standar kontras **WCAG 2.1**. Menyediakan mode `animations: false` (*reduced motion*), mode `--mono`, paritas navigasi keyboard lengkap (`Esc`, `Tab`, `Ctrl+P`, panah / `j`/`k`) tanpa ketergantungan mouse, serta dukungan interaksi kursor mouse menyeluruh (`FR-10`) yang dapat dimatikan lewat `/mouse off` / `--no-mouse`. |
+| **NFR-04** | **Keandalan & Edge-Case Safety** | Menjamin *zero horizontal overflow* pada lebar `20..140+` col, perlindungan terhadap `NaN` di seluruh *color math*, deteksi *circular alias* pada token resolver, serta pemulihan kursor terminal (`\x1b[?25h`) dan penonaktifan pelacakan SGR mouse (`\x1b[?1006l\x1b[?1003l\x1b[?1000l`) saat exit normal maupun sinyal interupsi (`SIGINT`/`SIGTERM`). |
 | **NFR-05** | **Ekstensibilitas & Maintainability** | Memisahkan modul logika pure-TS (`frontend-modes.ts`, `tokens.ts`, `color-engine.ts`, `primitives.ts`, `layout.ts`, `motion.ts`) dari komponen JSX renderer (`PromptBox.tsx`, `Overlays.tsx`). Tema kustom berbasis JSON dan UI diperluas melalui 9 UI Plugin Slots terdokumentasi. |
 
 ---
@@ -253,6 +276,7 @@ Antarmuka CLI tradisional dan TUI generik kerap menghadapi empat kelemahan utama
 | `src/core/primitives.ts` | Visual Primitives | `EMPTY_BORDER`, `SPLIT_BORDER`, `INK_SPLIT_BORDER_STYLE`, `INK_PROMPT_BORDER_STYLE`, `LOGO_AGY_FULL` (`25` col) / `LOGO_AGY_COMPACT` + baseline `h9`/`c1`, `renderLogoLineAnsi` | FR-03 |
 | `src/core/layout.ts` | Layout Engine | Konstanta dimensi (`75`, `42`, `108`, `120`, `60/88/116`, `De=4`), breakpoint, Z-index stack 9 lapis, modal math | FR-04 |
 | `src/core/motion.ts` | Motion & Assets | `octantGlyph` (`Vx`), 20 spinner presets + adaptive pacing, `title_shimmer`, `ICONS` (`⬖`, `✕`, `⋯`), sound dispatcher | FR-06, FR-07 |
+| `src/core/mouse.ts` | Core / Interaction | Parser & interceptor SGR 1006 (`attachStdinInterceptor`), siklus hidup `ENABLE_SGR_MOUSE`/`DISABLE_SGR_MOUSE`, serta *hit-testing* presisi untuk `PromptBox` footer, Sidebar, `ModalPicker`, `PermissionDock`, `AutocompletePopover`, dan *scrollbar* transkrip | FR-10, NFR-04 |
 | `src/components/AgyLogo.tsx` | UI Component (Ink / React) | Renderer logo blok 3D `agy cli` (`_`/`^`/`~`) dengan degradasi otomatis `< 29` col / `--mono` | FR-03 |
 | `src/components/Spinner.tsx` | UI Component (Ink / React) | Spinner `1×1` octant dengan *glow blending* (`blendHex`) & *reduced-motion* fallback | FR-06 |
 | `src/components/PromptBox.tsx` | UI Component (Ink / React) | Komponen prompt kiri-saja (`borderLeft` `┃`) + half-block optical cap `╹▀` + footer responsif | FR-03, FR-04 |
@@ -298,6 +322,10 @@ Antarmuka CLI tradisional dan TUI generik kerap menghadapi empat kelemahan utama
   - `buildAgyAcpArgs` dan `buildAgyStreamJsonArgs` memetakan seluruh flag resmi `agy.exe` v1.6.4 secara presisi.
   - `parseAgyNdjsonLine` aman mengembalikan `null` untuk baris kosong/JSON tidak valid dan memetakan seluruh tipe `AgyUiEvent`.
   - `mapAgyEventToSound` memetakan `turn_done`, `permission_request`, dan `error` dengan benar.
+- **Mouse Interactivity (`mouse.ts` & Live SGR):**
+  - Parsing SGR 1006 (`parseSgrMouseInput`, `extractSgrMouseEvents`, `isMouseEscapeChunk`) dan pencegahan kebocoran fragmen `[<...` ke input teks.
+  - Akurasi *hit-testing* untuk area input & footer `PromptBox` (`resolveCursorPosAtVisualPos`, `mode`, `model`, `effort`, `tab_mode`, `commands`), `Sidebar`, `ModalPicker`, `PermissionDock`, `AutocompletePopover`, dan *scrollbar* transkrip.
+  - Uji interaktif SGR langsung pada layar **Home** dan **Session** (termasuk dimensi terminal ganjil seperti `119×27`) yang memverifikasi *hover highlight*, penempatan kursor klik tengah-teks, pergantian mode/tab/model, serta kepatuhan `--mono` ASCII.
 
 ### 7.2 Matriks Lebar × Mode (`preview.mjs`)
 
@@ -342,6 +370,7 @@ Antarmuka CLI tradisional dan TUI generik kerap menghadapi empat kelemahan utama
 6. **Katalog Tema & Brand:** **35 tema bawaan lengkap** (diekstrak persis dari `opencode.exe` `v2.6.7` ke `themes-data.json` + normalizer `themes.ts`) + custom JSON theme loader (`~/.config/agy-tui/themes/*.json`), default **`agy-opencode`** (alias `opencode`) & logo 3D **`agy cli`** (`25` col).
 7. **Notifikasi & Audio:** **Opt-in (nonaktif secara default, `sound: false`)** via `/sound`, `--sound`, atau config; mendukung notifikasi terminal/OS (OSC 9 / OSC 99 + bell `\x07`) dan opsional playback audio kustom lokal di Windows tanpa menyalin MP3 pihak ketiga.
 8. **Distribusi & Config Persisten:** Command global **`agy-tui`** (via `bin/agy-tui.mjs` + `npm link`) agar dapat dijalankan dari direktori proyek mana saja; config persisten disimpan di **`~/.config/agy-tui/config.json`** dan tema kustom di **`~/.config/agy-tui/themes/*.json`**.
+9. **Interaksi Kursor Mouse Menyeluruh (`FR-10`):** Seluruh elemen UI interaktif di mode **Fullscreen** (Home & Session — termasuk *text box*, `mode`/`model`/`effort`/`tab mode`/`ctrl+p commands`, Sidebar, Transcript, *badge* `[#N copy]`, diff, `Queued`, banner *preflight*, dan seluruh modal/popover) wajib mendukung interaksi kursor mouse via SGR 1006 berbasis pengukuran layout Yoga, dengan *escape hatch* `/mouse off` / `--no-mouse` serta preservasi *native scrollback* pada mode `--mini`.
 
 ### 9.2 Keputusan Terbuka yang Tersisa
 - **0 tersisa.** Seluruh cabang desain v1 telah terkunci dan diimplementasikan.

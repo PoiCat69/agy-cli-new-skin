@@ -1,5 +1,5 @@
 import React from "react";
-import { Box, Text } from "ink";
+import { Box, Text, type DOMElement } from "ink";
 import { monoSanitize } from "../core/frontend-modes.ts";
 import { ModalDialog } from "./Overlays.tsx";
 
@@ -7,6 +7,7 @@ export interface PickerOption {
   id: string;
   label: string;
   detail?: string;
+  detailColor?: string;
   badge?: string;
 }
 
@@ -24,6 +25,14 @@ export interface ModalPickerProps {
   mono?: boolean;
   size?: "medium" | "large";
   inline?: boolean;
+  dialogRef?: React.Ref<DOMElement>;
+  closeHovered?: boolean;
+  filterPlaceholder?: string;
+  footerLeft?: string;
+  footerRight?: string;
+  footerRightHovered?: boolean;
+  emptyMessage?: string;
+  activeAccentBar?: boolean;
 }
 
 export function computePickerWindow(
@@ -60,6 +69,14 @@ export function ModalPicker({
   mono = false,
   size = "medium",
   inline = false,
+  dialogRef,
+  closeHovered = false,
+  filterPlaceholder = "Type to filter...",
+  footerLeft,
+  footerRight,
+  footerRightHovered = false,
+  emptyMessage = "No matching items",
+  activeAccentBar = false,
 }: ModalPickerProps) {
   const { start, maxVisible } = computePickerWindow(
     selectedIndex,
@@ -86,6 +103,9 @@ export function ModalPicker({
       textBase={textBase}
       textMuted={textMuted}
       mono={mono}
+      dialogRef={dialogRef}
+      closeHovered={closeHovered}
+      accentColor={accentColor}
     >
       {subtitle ? (
         <Text color={mono ? undefined : textMuted}>
@@ -96,20 +116,33 @@ export function ModalPicker({
       {/* Filter input */}
       <Box backgroundColor={mono ? undefined : dialogTheme.background.raised.high} paddingX={1}>
         <Text color={mono ? undefined : query ? textBase : textMuted}>
-          {query ? `> ${query}${mono ? "_" : "\u258f"}` : "> Type to filter..."}
+          {query
+            ? `> ${query}${mono ? "_" : "\u258f"}`
+            : `> ${mono ? monoSanitize(filterPlaceholder) : filterPlaceholder}`}
         </Text>
       </Box>
 
       {/* Options list */}
       <Box flexDirection="column">
         {visible.length === 0 ? (
-          <Text color={mono ? undefined : textMuted}>No matching items</Text>
+          <Text color={mono ? undefined : textMuted}>
+            {mono ? monoSanitize(emptyMessage) : emptyMessage}
+          </Text>
         ) : (
           visible.map((opt, vIdx) => {
             const realIdx = start + vIdx;
             const active = realIdx === selectedIndex;
             const label = mono ? monoSanitize(opt.label) : opt.label;
             const detail = opt.detail ? (mono ? monoSanitize(opt.detail) : opt.detail) : "";
+            const marker = active
+              ? activeAccentBar
+                ? mono
+                  ? "|"
+                  : "\u2503"
+                : mono
+                  ? ">"
+                  : "\u203a"
+              : " ";
             return (
               <Box
                 key={opt.id}
@@ -124,10 +157,14 @@ export function ModalPicker({
                   inverse={mono && active}
                   wrap="truncate-end"
                 >
-                  {`${active ? (mono ? ">" : "\u203a") : " "} ${label}${opt.badge ? ` [${opt.badge}]` : ""}`}
+                  {`${marker} ${label}${opt.badge ? ` [${opt.badge}]` : ""}`}
                 </Text>
                 {detail ? (
-                  <Text color={mono ? undefined : textMuted} wrap="truncate-end">
+                  <Text
+                    color={mono ? undefined : opt.detailColor ?? textMuted}
+                    bold={active && Boolean(opt.detailColor)}
+                    wrap="truncate-end"
+                  >
                     {` ${detail}`}
                   </Text>
                 ) : null}
@@ -139,10 +176,18 @@ export function ModalPicker({
 
       <Box flexDirection="row" justifyContent="space-between">
         <Text color={mono ? undefined : textMuted}>
-          {`${options.length} items`}
+          {mono
+            ? monoSanitize(footerLeft ?? `${options.length} items`)
+            : (footerLeft ?? `${options.length} items`)}
         </Text>
-        <Text color={mono ? undefined : textMuted}>
-          {`up/down move ${mono ? "-" : "\u00b7"} enter select`}
+        <Text
+          color={mono ? undefined : footerRightHovered ? accentColor : textMuted}
+          bold={footerRightHovered}
+          inverse={mono && footerRightHovered}
+        >
+          {mono
+            ? monoSanitize(footerRight ?? "up/down move - enter select")
+            : (footerRight ?? `up/down move ${mono ? "-" : "\u00b7"} enter select`)}
         </Text>
       </Box>
     </ModalDialog>

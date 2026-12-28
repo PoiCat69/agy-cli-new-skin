@@ -2,6 +2,32 @@
 
 All notable changes to **agyui** are documented in this file.
 
+## [0.3.5] - 2026-12-28
+
+### Added
+- **Plan & Build Workflow (`src/App.tsx`, `src/core/agy-bridge.ts`, `src/core/mouse.ts`, `src/cli.tsx`)**:
+  - `Tab` now toggles between **Build** (`auto`) and **Plan** (`plan`) modes directly (matching OpenCode; `/mode accept-edits` and `--mode=accept-edits` remain supported, and `--mode=build` is now accepted).
+  - Clickable Yoga-measured `Plan ready` handoff bar with `[Build & Execute]` and `[Dismiss]` actions after Plan-mode responses (switches to Build mode and executes the plan in one click).
+  - `/plan [prompt]` and `/build [instructions]` slash commands.
+  - Colored assistant response mode attribution footers (`Plan · <model> · <dur>s` / `Build · <model> · <dur>s`).
+- **Interactive MCP Servers Modal (`src/App.tsx`, `src/components/Selectors.tsx`, `src/components/Sidebar.tsx`, `src/core/agy-control.ts`)**:
+  - OpenCode-style searchable **MCP Servers** modal via `/mcp` or clicking the Sidebar `MCP (N)` header/rows, showing `Connected ✓` / `Disabled ×` badges and toggling servers live via `Space`/`Enter`/click (`agy mcp enable|disable <name>`) without closing the modal.
+  - Sidebar `MCP (N)` rows redesigned with status dots (`• name`) and right-aligned `Connected`/`Disabled` labels.
+- **Universal Yoga-Measured Mouse Interactivity (`src/App.tsx`, `src/core/mouse.ts`, `src/components/Overlays.tsx`, `src/components/InfoModals.tsx`)**:
+  - Exact Yoga `measureElement` hit-testing across all interactive UI surfaces: `PromptBox` (click-to-position cursor in multi-line input, `tab mode`, `badge`), `ToastNotification` (hover-to-pause & click-to-dismiss without click-through), `ModalDialog`/`ModalPicker`/`ShortcutsModal`/`PreviewModal` (close button, footer action, `e expand inline`), `BottomBar` pills, `FindBar` controls, `Queued` chip, `JumpBottom` pill, `Scrollbar` click & drag, `Thinking` chip/header toggle, and preflight `[dismiss]` + Sidebar Y-offset alignment.
+- **Sidebar Inline Progress Bars (`src/components/Sidebar.tsx`, `src/core/agy-control.ts`)**:
+  - Inline Quota and Context (`ctx:`) progress bars in the Sidebar, plus `weekly` quota label fix.
+
+### Fixed
+- **Windows ConPTY PromptBox Thinking Twitch (`src/core/motion.ts`, `src/components/Spinner.tsx`, `src/components/PromptBox.tsx`, `src/components/TitleShimmer.tsx`, `src/cli.tsx`, `src/App.tsx`)**:
+  - BMP-safe `quadrant-orbit` spinner fallback on `win32` (avoids wide astral glyphs shifting line widths), fixed 1-row `Spinner`/`PromptBox` footer containment, Session flex overflow containment, Ink `incrementalRendering: true`, slower `TitleShimmer` cadence on `win32`, and throttled/suppressed streaming redraws during hidden thinking.
+- `ShortcutsModal` height clamping on short terminals so it never collides with the bottom bar.
+- Stale `agyMode` closure fix when executing turns via `[Build & Execute]` or `/plan <prompt>`.
+
+### Changed
+- Session and Mini `PromptBox` now span full width (Home screen remains centered at max 75 columns).
+- ACP `clientInfo.version` bumped to `0.3.5`.
+
 ## [0.3.0] - 2026-12-27 (Demo 0.3.0)
 
 ### Added

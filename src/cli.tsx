@@ -2,7 +2,7 @@
 import React from "react";
 import { render } from "ink";
 import { App } from "./App.tsx";
-import { splitModelIdAndEffort, type AgyEffort, type AgyMode } from "./core/agy-bridge.ts";
+import { parseAgyModeInput, splitModelIdAndEffort, type AgyEffort, type AgyMode } from "./core/agy-bridge.ts";
 import { getThemesDir, loadConfig } from "./core/config.ts";
 import { DISABLE_SGR_MOUSE, ENABLE_SGR_MOUSE } from "./core/mouse.ts";
 import { loadCustomThemes } from "./core/themes.ts";
@@ -41,7 +41,7 @@ Options:
   --light                         Use light theme variant
   --dark                          Use dark theme variant
   --mono                          Use pure 7-bit ASCII monochrome mode
-  --mode=auto|plan|accept-edits   AGY execution mode
+  --mode=build|auto|plan|accept-edits  AGY execution mode (build=auto)
   --model=<id>                    Target AGY model ID or label
   --effort=<level>                Reasoning effort (none|low|medium|high|xhigh|max)
   --resume=<id>, -r <id>          Resume a saved AGY conversation by ID
@@ -63,10 +63,7 @@ const saved = loadConfig();
 const customThemes = loadCustomThemes(getThemesDir());
 
 const rawMode = getFlagValue("--mode");
-const mode: AgyMode =
-  rawMode === "plan" || rawMode === "accept-edits" || rawMode === "auto"
-    ? rawMode
-    : saved.mode;
+const mode: AgyMode = (rawMode ? parseAgyModeInput(rawMode) : null) ?? saved.mode;
 
 const rawEffort = getFlagValue("--effort");
 const rawModel = getFlagValue("--model");
@@ -155,7 +152,7 @@ const instance = render(
     dangerouslySkipPermissions={flags.has("--dangerously-skip-permissions")}
     customThemes={customThemes}
   />,
-  { exitOnCtrlC: false },
+  { exitOnCtrlC: false, incrementalRendering: true },
 );
 
 void instance.waitUntilExit().then(() => {

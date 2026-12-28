@@ -11,7 +11,7 @@ import { monoSanitize } from "./frontend-modes.ts";
 const SGR_MOUSE_ENABLE = "\x1b[?1000h\x1b[?1003h\x1b[?1006h";
 const SGR_MOUSE_DISABLE = "\x1b[?1006l\x1b[?1003l\x1b[?1000l";
 
-export type PromptFooterTargetKind = "mode" | "model" | "effort" | "commands";
+export type PromptFooterTargetKind = "mode" | "model" | "effort" | "badge" | "tab_mode" | "commands";
 
 export interface PromptFooterTarget {
   kind: PromptFooterTargetKind;
@@ -26,6 +26,8 @@ export interface PromptFooterLayout {
   mode: FooterSpan;
   model: FooterSpan | null;
   effort: FooterSpan | null;
+  badge: FooterSpan | null;
+  tabMode: FooterSpan | null;
   commands: FooterSpan | null;
   fittedMode: string;
   fittedMeta: string;
@@ -141,12 +143,20 @@ export function computePromptFooterLayout(opts: {
         metaHasSepBeforeEffort = true;
       }
     } else {
-      fittedMeta = fitFooterText(metaText, metaBudget);
+      const maxModelChars = metaBudget - 3;
+      if (maxModelChars >= 1) {
+        const clippedModel = fitFooterText(safeModelLabel, maxModelChars);
+        fittedMeta = ` ${sep} ${clippedModel}`;
+        metaModelText = clippedModel;
+        metaHasSepBeforeModel = true;
+      } else {
+        fittedMeta = fitFooterText(metaText, metaBudget);
+      }
     }
   }
 
-  const modeStart = 1 + spinnerVisualWidth + 1;
-  const modeEnd = modeStart + modeLen;
+  const modeStart = 1;
+  const modeEnd = 1 + spinnerVisualWidth + 1 + modeLen;
   const modeSpan: FooterSpan = { start: modeStart, end: modeEnd };
 
   let modelSpan: FooterSpan | null = null;
@@ -164,10 +174,32 @@ export function computePromptFooterLayout(opts: {
     effortSpan = { start: cursor, end: cursor + eLen };
     cursor += eLen;
   }
+  if (!metaModelText && !metaEffortText && fittedMeta) {
+    cursor += [...fittedMeta].length;
+  }
 
+  let badgeSpan: FooterSpan | null = null;
+  if (fittedBadge) {
+    const bLen = [...fittedBadge].length;
+    const bTrimStart = fittedBadge.startsWith(" ") ? 1 : 0;
+    if (bLen > bTrimStart) {
+      badgeSpan = { start: cursor + bTrimStart, end: cursor + bLen };
+    }
+    cursor += bLen;
+  }
+
+  let tabModeSpan: FooterSpan | null = null;
   let commandsSpan: FooterSpan | null = null;
   if (showRightHint) {
     const rightStart = 1 + fullLeftWidth + footerGap;
+    const tabLabel = "tab mode";
+    const tabOffset = rightHint.indexOf(tabLabel);
+    if (tabOffset >= 0) {
+      tabModeSpan = {
+        start: rightStart + tabOffset,
+        end: rightStart + tabOffset + tabLabel.length,
+      };
+    }
     const cmdLabel = "ctrl+p commands";
     const cmdOffset = rightHint.indexOf(cmdLabel);
     if (cmdOffset >= 0) {
@@ -182,6 +214,8 @@ export function computePromptFooterLayout(opts: {
     mode: modeSpan,
     model: modelSpan,
     effort: effortSpan,
+    badge: badgeSpan,
+    tabMode: tabModeSpan,
     commands: commandsSpan,
     fittedMode,
     fittedMeta,
@@ -660,6 +694,103 @@ export function findPasteBlockAtCursor(
   return null;
 }
 
+interface PromptVisualRow {
+  cells: Array<{ ch: string; orig: number }>;
+  lineStartOrig: number;
+}
+
+function buildPromptVisualMap(opts: {
+  value: string;
+  cursorPos?: number;
+  innerWidth: number;
+  maxVisibleLines?: number;
+  cursorGlyph?: string;
+  mono?: boolean;
+}): { visibleRows: PromptVisualRow[]; rawCursor: number } {
+  const innerWidth = Math.max(1, opts.innerWidth);
+  const maxVisibleLines = Math.max(1, opts.maxVisibleLines ?? 6);
+  const cursorGlyph = opts.cursorGlyph ?? "";
+  const mono = opts.mono ?? false;
+  const rawChars = [...opts.value];
+  const rawCursor = Math.max(0, Math.min(rawChars.length, opts.cursorPos ?? rawChars.length));
+  const beforeSafe = mono
+    ? monoSanitize(rawChars.slice(0, rawCursor).join(""))
+    : rawChars.slice(0, rawCursor).join("");
+  const afterSafe = mono
+    ? monoSanitize(rawChars.slice(rawCursor).join(""))
+    : rawChars.slice(rawCursor).join("");
+  const cursorChars = cursorGlyph ? [...cursorGlyph] : [];
+  const beforeChars = [...beforeSafe];
+  const fullChars = [...beforeChars, ...cursorChars, ...[...afterSafe]];
+  const cursorStart = beforeChars.length;
+  const cursorLen = cursorChars.length;
+
+  // Track original code-point index for every visual char (-1 for inserted cursor glyph)
+  const origIndices: number[] = [];
+  for (let i = 0; i < beforeChars.length; i++) origIndices.push(i);
+  for (let i = 0; i < cursorLen; i++) origIndices.push(-1);
+  const afterCount = fullChars.length - beforeChars.length - cursorLen;
+  for (let i = 0; i < afterCount; i++) origIndices.push(rawCursor + i);
+
+  // Build logical lines preserving source indices & each line's starting offset
+  const logicalLines: PromptVisualRow[] = [{ cells: [], lineStartOrig: 0 }];
+  let cursorLogicalLine = 0;
+  let cursorLogicalCol = 0;
+  for (let i = 0; i < fullChars.length; i++) {
+    const ch = fullChars[i];
+    if (i === cursorStart) {
+      cursorLogicalLine = logicalLines.length - 1;
+      cursorLogicalCol = logicalLines[cursorLogicalLine].cells.length;
+    }
+    if (ch === "\n") {
+      const nextStart = origIndices[i] >= 0 ? origIndices[i] + 1 : rawCursor;
+      logicalLines.push({ cells: [], lineStartOrig: nextStart });
+    } else {
+      logicalLines[logicalLines.length - 1].cells.push({ ch, orig: origIndices[i] });
+    }
+  }
+  if (cursorStart === fullChars.length) {
+    cursorLogicalLine = logicalLines.length - 1;
+    cursorLogicalCol = logicalLines[cursorLogicalLine].cells.length;
+  }
+
+  const wrappedRows: PromptVisualRow[] = [];
+  let cursorRow = 0;
+  for (let lIdx = 0; lIdx < logicalLines.length; lIdx++) {
+    const line = logicalLines[lIdx];
+    const lineCells = line.cells;
+    if (lineCells.length === 0) {
+      if (lIdx === cursorLogicalLine) cursorRow = wrappedRows.length;
+      wrappedRows.push({ cells: [], lineStartOrig: line.lineStartOrig });
+      continue;
+    }
+    for (let offset = 0; offset < lineCells.length; offset += innerWidth) {
+      const chunk = lineCells.slice(offset, offset + innerWidth);
+      if (
+        lIdx === cursorLogicalLine &&
+        ((cursorLogicalCol >= offset && cursorLogicalCol < offset + innerWidth) ||
+          (cursorLogicalCol === lineCells.length && offset + innerWidth >= lineCells.length))
+      ) {
+        cursorRow = wrappedRows.length;
+      }
+      const firstOrig = chunk.find((c) => c.orig >= 0)?.orig ?? line.lineStartOrig;
+      wrappedRows.push({ cells: chunk, lineStartOrig: firstOrig });
+    }
+  }
+
+  const totalRows = wrappedRows.length;
+  let clampedStart = 0;
+  if (totalRows > maxVisibleLines) {
+    const startRow = Math.max(0, Math.min(cursorRow - maxVisibleLines + 1, totalRows - maxVisibleLines));
+    clampedStart = cursorRow < startRow ? cursorRow : startRow;
+  }
+
+  return {
+    visibleRows: wrappedRows.slice(clampedStart, clampedStart + maxVisibleLines),
+    rawCursor,
+  };
+}
+
 /**
  * Map a clicked visual `(rowIndex, colIndex)` inside the PromptBox input rows
  * back to a `PasteBlock` if the clicked cell falls inside its `[Pasted N lines]` token.
@@ -678,82 +809,56 @@ export function findPasteBlockAtVisualPos(opts: {
   if (!opts.value || opts.blocks.length === 0 || opts.rowIndex < 0 || opts.colIndex < 0) {
     return null;
   }
-  const innerWidth = Math.max(1, opts.innerWidth);
-  const maxVisibleLines = Math.max(1, opts.maxVisibleLines ?? 6);
-  const cursorGlyph = opts.cursorGlyph ?? "";
-  const mono = opts.mono ?? false;
-  const rawChars = [...opts.value];
-  const rawCursor = Math.max(0, Math.min(rawChars.length, opts.cursorPos ?? rawChars.length));
-  const beforeSafe = mono ? monoSanitize(rawChars.slice(0, rawCursor).join("")) : rawChars.slice(0, rawCursor).join("");
-  const afterSafe = mono ? monoSanitize(rawChars.slice(rawCursor).join("")) : rawChars.slice(rawCursor).join("");
-  const cursorChars = cursorGlyph ? [...cursorGlyph] : [];
-  const beforeChars = [...beforeSafe];
-  const fullChars = [...beforeChars, ...cursorChars, ...[...afterSafe]];
-  const cursorStart = beforeChars.length;
-  const cursorLen = cursorChars.length;
-
-  // Track original code-point index for every visual char (-1 for inserted cursor glyph)
-  const origIndices: number[] = [];
-  for (let i = 0; i < beforeChars.length; i++) origIndices.push(i);
-  for (let i = 0; i < cursorLen; i++) origIndices.push(-1);
-  const afterCount = fullChars.length - beforeChars.length - cursorLen;
-  for (let i = 0; i < afterCount; i++) origIndices.push(rawCursor + i);
-
-  // Build wrapped rows preserving source indices
-  const logicalLines: Array<Array<{ ch: string; orig: number }>> = [[]];
-  let cursorLogicalLine = 0;
-  let cursorLogicalCol = 0;
-  for (let i = 0; i < fullChars.length; i++) {
-    const ch = fullChars[i];
-    if (i === cursorStart) {
-      cursorLogicalLine = logicalLines.length - 1;
-      cursorLogicalCol = logicalLines[cursorLogicalLine].length;
-    }
-    if (ch === "\n") {
-      logicalLines.push([]);
-    } else {
-      logicalLines[logicalLines.length - 1].push({ ch, orig: origIndices[i] });
-    }
-  }
-  if (cursorStart === fullChars.length) {
-    cursorLogicalLine = logicalLines.length - 1;
-    cursorLogicalCol = logicalLines[cursorLogicalLine].length;
-  }
-
-  const wrappedRows: Array<Array<{ ch: string; orig: number }>> = [];
-  let cursorRow = 0;
-  for (let lIdx = 0; lIdx < logicalLines.length; lIdx++) {
-    const lineChars = logicalLines[lIdx];
-    if (lineChars.length === 0) {
-      if (lIdx === cursorLogicalLine) cursorRow = wrappedRows.length;
-      wrappedRows.push([]);
-      continue;
-    }
-    for (let offset = 0; offset < lineChars.length; offset += innerWidth) {
-      const chunk = lineChars.slice(offset, offset + innerWidth);
-      if (
-        lIdx === cursorLogicalLine &&
-        ((cursorLogicalCol >= offset && cursorLogicalCol < offset + innerWidth) ||
-          (cursorLogicalCol === lineChars.length && offset + innerWidth >= lineChars.length))
-      ) {
-        cursorRow = wrappedRows.length;
-      }
-      wrappedRows.push(chunk);
-    }
-  }
-
-  const totalRows = wrappedRows.length;
-  let clampedStart = 0;
-  if (totalRows > maxVisibleLines) {
-    const startRow = Math.max(0, Math.min(cursorRow - maxVisibleLines + 1, totalRows - maxVisibleLines));
-    clampedStart = cursorRow < startRow ? cursorRow : startRow;
-  }
-
-  const targetRow = wrappedRows[clampedStart + opts.rowIndex];
-  if (!targetRow || opts.colIndex >= targetRow.length) return null;
-  const origPos = targetRow[opts.colIndex].orig;
+  const { visibleRows } = buildPromptVisualMap(opts);
+  const targetRow = visibleRows[opts.rowIndex];
+  if (!targetRow || opts.colIndex >= targetRow.cells.length) return null;
+  const origPos = targetRow.cells[opts.colIndex].orig;
   if (origPos < 0) return null;
   return findPasteBlockAtCursor(opts.value, origPos, opts.blocks);
+}
+
+/**
+ * Map a clicked visual `(rowIndex, colIndex)` inside the PromptBox input box
+ * to the corresponding Unicode code-point cursor offset.
+ * Clamps `rowIndex` so clicks on paddingTop / bottom cap target the nearest edge row.
+ */
+export function resolveCursorPosAtVisualPos(opts: {
+  value: string;
+  cursorPos?: number;
+  innerWidth: number;
+  maxVisibleLines?: number;
+  cursorGlyph?: string;
+  mono?: boolean;
+  rowIndex: number;
+  colIndex: number;
+}): number {
+  if (!opts.value) return 0;
+  const { visibleRows, rawCursor } = buildPromptVisualMap(opts);
+  if (visibleRows.length === 0) return 0;
+
+  const clampedRow = Math.max(0, Math.min(visibleRows.length - 1, opts.rowIndex));
+  const targetRow = visibleRows[clampedRow];
+  const cells = targetRow.cells;
+
+  if (opts.colIndex <= 0) {
+    const first = cells.find((c) => c.orig >= 0);
+    return first ? first.orig : targetRow.lineStartOrig;
+  }
+
+  if (opts.colIndex < cells.length) {
+    const cell = cells[opts.colIndex];
+    return cell.orig >= 0 ? cell.orig : rawCursor;
+  }
+
+  for (let i = cells.length - 1; i >= 0; i--) {
+    if (cells[i].orig >= 0) {
+      return cells[i].orig + 1;
+    }
+  }
+  if (cells.some((c) => c.orig < 0)) {
+    return rawCursor;
+  }
+  return targetRow.lineStartOrig;
 }
 
 /**

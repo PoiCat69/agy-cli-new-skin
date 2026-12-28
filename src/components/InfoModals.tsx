@@ -1,5 +1,5 @@
 import React from "react";
-import { Box, Text } from "ink";
+import { Box, Text, type DOMElement } from "ink";
 import { monoSanitize } from "../core/frontend-modes.ts";
 import { getDialogWidth } from "../core/layout.ts";
 import { ModalDialog } from "./Overlays.tsx";
@@ -12,6 +12,8 @@ export interface ShortcutsModalProps {
   scrollOffset?: number;
   mono?: boolean;
   inline?: boolean;
+  dialogRef?: React.Ref<DOMElement>;
+  closeHovered?: boolean;
 }
 
 const SHORTCUT_GROUPS: Array<{ title: string; items: Array<[string, string]> }> = [
@@ -42,7 +44,7 @@ const SHORTCUT_GROUPS: Array<{ title: string; items: Array<[string, string]> }> 
   {
     title: "Panels & Modes",
     items: [
-      ["Tab", "Cycle mode (auto / plan / accept-edits)"],
+      ["Tab", "Toggle Build / Plan mode (/plan, /build)"],
       ["Ctrl+O / /thinking", "Toggle thinking sequence visibility"],
       ["Ctrl+B", "Toggle right Sidebar"],
       ["Ctrl+]", "Cycle right pane (info / agents / shell)"],
@@ -79,6 +81,8 @@ export function ShortcutsModal({
   scrollOffset = 0,
   mono = false,
   inline = false,
+  dialogRef,
+  closeHovered = false,
 }: ShortcutsModalProps) {
   const modalW = Math.max(24, Math.min(getDialogWidth("large"), terminalWidth - 2));
   const innerW = Math.max(18, modalW - 4 - (mono ? 2 : 0));
@@ -93,7 +97,8 @@ export function ShortcutsModal({
     }
   });
 
-  const maxVisible = Math.max(6, Math.min(rows.length, terminalHeight - 10));
+  const topOffset = Math.floor(terminalHeight / 4);
+  const maxVisible = Math.max(6, Math.min(rows.length, terminalHeight - topOffset - 6));
   const maxStart = Math.max(0, rows.length - maxVisible);
   const start = Math.max(0, Math.min(maxStart, scrollOffset));
   const visible = rows.slice(start, start + maxVisible);
@@ -114,6 +119,9 @@ export function ShortcutsModal({
       textBase={textBase}
       textMuted={textMuted}
       mono={mono}
+      dialogRef={dialogRef}
+      closeHovered={closeHovered}
+      accentColor={accentColor}
     >
       <Box flexDirection="column" gap={0}>
         {visible.map((row, idx) => {
@@ -167,6 +175,35 @@ export interface PreviewModalProps {
   mono?: boolean;
   inline?: boolean;
   footerHint?: string;
+  accentColor?: string;
+  dialogRef?: React.Ref<DOMElement>;
+  closeHovered?: boolean;
+  expandHovered?: boolean;
+}
+
+export function computePreviewExpandSpan(opts: {
+  linesCount: number;
+  start: number;
+  visibleLen: number;
+  footerHint?: string;
+  terminalWidth: number;
+  mono?: boolean;
+}): { start: number; end: number } | null {
+  if (!opts.footerHint) return null;
+  const actionLabel = "e expand inline";
+  if (!opts.footerHint.includes(actionLabel)) return null;
+  const mono = opts.mono ?? false;
+  const modalW = Math.max(24, Math.min(getDialogWidth("large"), opts.terminalWidth - 2));
+  const innerW = Math.max(18, modalW - 4 - (mono ? 2 : 0));
+  const sep = mono ? "-" : "\u00b7";
+  const rangeLabel =
+    opts.linesCount === 0
+      ? "0 lines"
+      : `lines ${opts.start + 1}-${Math.min(opts.linesCount, opts.start + opts.visibleLen)} of ${opts.linesCount}`;
+  const full = clip(`${rangeLabel} ${sep} ${opts.footerHint}`, innerW);
+  const idx = full.indexOf(actionLabel);
+  if (idx < 0) return null;
+  return { start: idx, end: idx + actionLabel.length };
 }
 
 export function PreviewModal({
@@ -182,6 +219,10 @@ export function PreviewModal({
   mono = false,
   inline = false,
   footerHint,
+  accentColor,
+  dialogRef,
+  closeHovered = false,
+  expandHovered = false,
 }: PreviewModalProps) {
   const modalW = Math.max(24, Math.min(getDialogWidth("large"), terminalWidth - 2));
   const innerW = Math.max(18, modalW - 4 - (mono ? 2 : 0));
@@ -192,12 +233,17 @@ export function PreviewModal({
 
   const textBase = dialogTheme.text.base as string;
   const textMuted = dialogTheme.text.muted as string;
+  const effectiveAccent = accentColor ?? (theme.hue?.blue?.["400"] as string) ?? textBase;
   const sep = mono ? "-" : "\u00b7";
   const rangeLabel =
     lines.length === 0
       ? "0 lines"
       : `lines ${start + 1}-${Math.min(lines.length, start + visible.length)} of ${lines.length}`;
   const defaultHint = `Up/Down/PgUp/PgDn scroll ${sep} esc close`;
+  const footerText = clip(`${rangeLabel} ${sep} ${footerHint ?? defaultHint}`, innerW);
+  const actionLabel = "e expand inline";
+  const expandIdx =
+    expandHovered && footerHint?.includes(actionLabel) ? footerText.indexOf(actionLabel) : -1;
 
   return (
     <ModalDialog
@@ -211,6 +257,9 @@ export function PreviewModal({
       textBase={textBase}
       textMuted={textMuted}
       mono={mono}
+      dialogRef={dialogRef}
+      closeHovered={closeHovered}
+      accentColor={effectiveAccent}
     >
       {subtitle ? (
         <Text color={mono ? undefined : textMuted} wrap="truncate-end">
@@ -243,9 +292,21 @@ export function PreviewModal({
           })
         )}
       </Box>
-      <Text color={mono ? undefined : textMuted} wrap="truncate-end">
-        {clip(`${rangeLabel} ${sep} ${footerHint ?? defaultHint}`, innerW)}
-      </Text>
+      {expandIdx >= 0 ? (
+        <Box flexDirection="row">
+          <Text color={mono ? undefined : textMuted}>{footerText.slice(0, expandIdx)}</Text>
+          <Text color={mono ? undefined : effectiveAccent} bold inverse={mono}>
+            {actionLabel}
+          </Text>
+          <Text color={mono ? undefined : textMuted}>
+            {footerText.slice(expandIdx + actionLabel.length)}
+          </Text>
+        </Box>
+      ) : (
+        <Text color={mono ? undefined : textMuted} wrap="truncate-end">
+          {footerText}
+        </Text>
+      )}
     </ModalDialog>
   );
 }

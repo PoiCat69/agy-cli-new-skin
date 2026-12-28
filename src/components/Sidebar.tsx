@@ -2,6 +2,7 @@ import React from "react";
 import { Box, Text } from "ink";
 import {
   renderBrailleSparkline,
+  renderQuotaBarParts,
   type AgyConversationItem,
   type AgyMcpItem,
   type AgyUsageGroup,
@@ -439,11 +440,56 @@ export function Sidebar({
                 : contextHovered
                   ? textBase
                   : textMuted;
-          const ctxLabel = `ctx: ${formatTokens(contextUsed)}/${formatTokens(contextSize)} (${ctxPct}%)${ctxSuffix}`;
+          const ctxBase = `ctx: ${formatTokens(contextUsed)}/${formatTokens(contextSize)}`;
+          const ctxTail = ` (${ctxPct}%)${ctxSuffix}`;
+          const ctxLabel = `${ctxBase}${ctxTail}`;
+          const rowBg = mono ? undefined : contextHovered ? bgRaisedHigh : bgRaised;
+          const freeCols = innerW - [...ctxBase].length - [...ctxTail].length - 1;
+          if (freeCols >= 5) {
+            const barW = Math.min(8, freeCols - 1);
+            const bar = renderQuotaBarParts(contextUsed / contextSize, barW, mono);
+            const totalLen = [...ctxBase].length + 1 + barW + [...ctxTail].length;
+            const padRight = contextHovered && totalLen < innerW ? " ".repeat(innerW - totalLen) : "";
+            return (
+              <Box flexDirection="row" backgroundColor={rowBg}>
+                <Text
+                  color={mono ? undefined : ctxColor}
+                  backgroundColor={rowBg}
+                  bold={ctxWarnLevel !== "normal"}
+                  inverse={mono && contextHovered}
+                >
+                  {`${ctxBase} `}
+                </Text>
+                <Text
+                  color={mono ? undefined : ctxColor}
+                  backgroundColor={rowBg}
+                  bold={ctxWarnLevel !== "normal"}
+                  inverse={mono && contextHovered}
+                >
+                  {bar.filled}
+                </Text>
+                <Text
+                  color={mono ? undefined : textMuted}
+                  backgroundColor={rowBg}
+                  inverse={mono && contextHovered}
+                >
+                  {bar.empty}
+                </Text>
+                <Text
+                  color={mono ? undefined : ctxColor}
+                  backgroundColor={rowBg}
+                  bold={ctxWarnLevel !== "normal"}
+                  inverse={mono && contextHovered}
+                >
+                  {`${ctxTail}${padRight}`}
+                </Text>
+              </Box>
+            );
+          }
           return (
             <Text
               color={mono ? undefined : ctxColor}
-              backgroundColor={mono ? undefined : contextHovered ? bgRaisedHigh : bgRaised}
+              backgroundColor={rowBg}
               bold={ctxWarnLevel !== "normal"}
               inverse={mono && contextHovered}
               wrap="truncate-end"
@@ -465,8 +511,18 @@ export function Sidebar({
         )}
         {usageGroups.length === 0 ? (
           <Text color={mono ? undefined : textMuted}>Loading agy usage...</Text>
-        ) : (
-          usageGroups.slice(0, 2).map((g, gIdx) => (
+        ) : (() => {
+          const visibleGroups = usageGroups.slice(0, 2);
+          const labelColW = Math.min(
+            8,
+            Math.max(
+              4,
+              ...visibleGroups.flatMap((grp) =>
+                grp.buckets.map((bk) => [...(bk.window || bk.name)].length),
+              ),
+            ),
+          );
+          return visibleGroups.map((g, gIdx) => (
             <Box key={g.name} flexDirection="column">
               <Text color={mono ? undefined : textMuted} wrap="truncate-end">
                 {fit(g.name, innerW)}
@@ -483,12 +539,58 @@ export function Sidebar({
                   hoveredTarget?.kind === "quota_bucket" &&
                   hoveredTarget.groupIndex === gIdx &&
                   hoveredTarget.bucketIndex === bIdx;
-                const lineText = fit(`  ${b.window || b.name}: ${pct}% left`, innerW);
+                const rowBg = mono ? undefined : hovered ? bgRaisedHigh : bgRaised;
+                const rawLabel = b.window || b.name;
+                const pctStr = `${String(pct).padStart(3, " ")}%`;
+                const barW = Math.min(16, innerW - (2 + labelColW + 1 + 1 + 4));
+                if (barW >= 4) {
+                  const labelPart = `  ${fit(rawLabel, labelColW).padEnd(labelColW, " ")} `;
+                  const bar = renderQuotaBarParts(b.remainingFraction, barW, mono);
+                  const pctPart = ` ${pctStr}`;
+                  const totalLen = [...labelPart].length + barW + [...pctPart].length;
+                  const padRight = hovered && totalLen < innerW ? " ".repeat(innerW - totalLen) : "";
+                  return (
+                    <Box key={b.id || b.window} flexDirection="row" backgroundColor={rowBg}>
+                      <Text
+                        color={mono ? undefined : hovered ? textBase : textMuted}
+                        backgroundColor={rowBg}
+                        bold={hovered}
+                        inverse={mono && hovered}
+                      >
+                        {labelPart}
+                      </Text>
+                      <Text
+                        color={mono ? undefined : barColor}
+                        backgroundColor={rowBg}
+                        bold={hovered}
+                        inverse={mono && hovered}
+                      >
+                        {bar.filled}
+                      </Text>
+                      <Text
+                        color={mono ? undefined : textMuted}
+                        backgroundColor={rowBg}
+                        inverse={mono && hovered}
+                      >
+                        {bar.empty}
+                      </Text>
+                      <Text
+                        color={mono ? undefined : barColor}
+                        backgroundColor={rowBg}
+                        bold={hovered}
+                        inverse={mono && hovered}
+                      >
+                        {`${pctPart}${padRight}`}
+                      </Text>
+                    </Box>
+                  );
+                }
+                const lineText = fit(`  ${rawLabel}: ${pct}%`, innerW);
                 return (
                   <Text
                     key={b.id || b.window}
                     color={mono ? undefined : barColor}
-                    backgroundColor={mono ? undefined : hovered ? bgRaisedHigh : bgRaised}
+                    backgroundColor={rowBg}
                     bold={hovered}
                     inverse={mono && hovered}
                     wrap="truncate-end"
@@ -498,8 +600,8 @@ export function Sidebar({
                 );
               })}
             </Box>
-          ))
-        )}
+          ));
+        })()}
         {sparkHovered && sparkHovered.col < sparkChars.length ? (
           <Box flexDirection="row">
             {sparkHovered.col > 0 ? (
@@ -528,26 +630,49 @@ export function Sidebar({
 
       {/* MCP Servers */}
       <Box flexDirection="column" marginTop={1}>
-        {renderHeaderRow(`MCP (${mcpServers.length})`, mcpHeaderHovered, refreshIcon)}
+        {renderHeaderRow(`MCP (${mcpServers.length})`, mcpHeaderHovered, mono ? "[>]" : "\u203a")}
         {mcpServers.length === 0 ? (
           <Text color={mono ? undefined : textMuted}>No MCP servers</Text>
         ) : (
           mcpServers.slice(0, 5).map((m, idx) => {
             const ok = m.status === "enabled";
-            const icon = ok ? (mono ? "OK" : ICONS.connected) : (mono ? "x" : ICONS.disconnected);
+            const dot = mono ? (ok ? "*" : "o") : "\u2022";
+            const statusLabel = ok ? "Connected" : "Disabled";
             const hovered = hoveredTarget?.kind === "mcp_item" && hoveredTarget.index === idx;
-            const lineText = fit(`${icon} ${m.name}`, innerW);
+            const rowBg = mono ? undefined : hovered ? bgRaisedHigh : bgRaised;
+            const showStatus = innerW >= 20;
+            const nameMax = showStatus ? Math.max(6, innerW - statusLabel.length - 4) : Math.max(6, innerW - 2);
+            const fittedName = fit(mono ? monoSanitize(m.name) : m.name, nameMax);
             return (
-              <Text
+              <Box
                 key={m.name}
-                color={mono ? undefined : ok ? theme.text.feedback.success.base : textMuted}
-                backgroundColor={mono ? undefined : hovered ? bgRaisedHigh : bgRaised}
-                bold={hovered}
-                inverse={mono && hovered}
-                wrap="truncate-end"
+                flexDirection="row"
+                justifyContent="space-between"
+                backgroundColor={rowBg}
               >
-                {hovered ? lineText.padEnd(innerW, " ") : lineText}
-              </Text>
+                <Text
+                  color={mono ? undefined : hovered ? accentColor : ok ? textBase : textMuted}
+                  backgroundColor={rowBg}
+                  bold={ok || hovered}
+                  inverse={mono && hovered}
+                  wrap="truncate-end"
+                >
+                  <Text color={mono ? undefined : ok ? theme.text.feedback.success.base : textMuted}>
+                    {dot}
+                  </Text>
+                  {` ${fittedName}`}
+                </Text>
+                {showStatus ? (
+                  <Text
+                    color={mono ? undefined : hovered ? accentColor : textMuted}
+                    backgroundColor={rowBg}
+                    bold={hovered}
+                    inverse={mono && hovered}
+                  >
+                    {statusLabel}
+                  </Text>
+                ) : null}
+              </Box>
             );
           })
         )}

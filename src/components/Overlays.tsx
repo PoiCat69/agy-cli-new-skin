@@ -1,5 +1,5 @@
 import React from "react";
-import { Box, Text } from "ink";
+import { Box, Text, type DOMElement } from "ink";
 import { monoSanitize } from "../core/frontend-modes.ts";
 import { LAYOUT, type DialogSize, getDialogTopOffset, getDialogWidth } from "../core/layout.ts";
 import { INK_SPLIT_BORDER_STYLE } from "../core/primitives.ts";
@@ -17,6 +17,9 @@ export interface ModalDialogProps {
   textBase: string;
   textMuted: string;
   mono?: boolean;
+  dialogRef?: React.Ref<DOMElement>;
+  closeHovered?: boolean;
+  accentColor?: string;
   children: React.ReactNode;
 }
 
@@ -33,6 +36,9 @@ export function ModalDialog({
   textBase,
   textMuted,
   mono = false,
+  dialogRef,
+  closeHovered = false,
+  accentColor,
   children,
 }: ModalDialogProps) {
   const width = Math.max(20, Math.min(getDialogWidth(size), terminalWidth - 2));
@@ -42,6 +48,7 @@ export function ModalDialog({
 
   const box = (
     <Box
+      ref={dialogRef}
       width={width}
       backgroundColor={mono ? undefined : dialogBg}
       borderStyle={mono ? "classic" : undefined}
@@ -55,7 +62,13 @@ export function ModalDialog({
         <Text color={mono ? undefined : textBase} bold>
           {safeTitle}
         </Text>
-        <Text color={mono ? undefined : textMuted}>{safeClose}</Text>
+        <Text
+          color={mono ? undefined : closeHovered ? (accentColor ?? textBase) : textMuted}
+          bold={closeHovered}
+          inverse={mono && closeHovered}
+        >
+          {safeClose}
+        </Text>
       </Box>
       {children}
     </Box>
@@ -95,6 +108,8 @@ export interface ToastNotificationProps {
   textBase: string;
   textMuted: string;
   mono?: boolean;
+  hovered?: boolean;
+  dismissable?: boolean;
 }
 
 export function ToastNotification({
@@ -107,10 +122,13 @@ export function ToastNotification({
   textBase,
   textMuted,
   mono = false,
+  hovered = false,
+  dismissable = false,
 }: ToastNotificationProps) {
   const maxWidth = Math.max(16, Math.min(60, terminalWidth - 6));
   const safeTitle = title ? (mono ? monoSanitize(title) : title) : undefined;
   const safeMessage = mono ? monoSanitize(message) : message;
+  const dismissGlyph = mono ? "x" : "\u2715";
   const borderStyle = mono
     ? {
         topLeft: "",
@@ -123,6 +141,16 @@ export function ToastNotification({
         right: "|",
       }
     : INK_SPLIT_BORDER_STYLE;
+
+  const dismissEl = dismissable ? (
+    <Text
+      color={mono ? undefined : hovered ? accentColor : textMuted}
+      bold={hovered}
+      inverse={mono && hovered}
+    >
+      {` ${dismissGlyph}`}
+    </Text>
+  ) : null;
 
   return (
     <Box
@@ -141,13 +169,25 @@ export function ToastNotification({
       flexDirection="column"
     >
       {safeTitle ? (
-        <Text color={mono ? undefined : textBase} bold wrap="truncate-end">
-          {safeTitle}
-        </Text>
+        <Box flexDirection="row" justifyContent="space-between">
+          <Text color={mono ? undefined : textBase} bold wrap="truncate-end">
+            {safeTitle}
+          </Text>
+          {dismissEl}
+        </Box>
       ) : null}
-      <Text color={mono ? undefined : textBase} wrap="wrap">
-        {safeMessage}
-      </Text>
+      {!safeTitle && dismissable ? (
+        <Box flexDirection="row" justifyContent="space-between">
+          <Text color={mono ? undefined : textBase} wrap="wrap">
+            {safeMessage}
+          </Text>
+          {dismissEl}
+        </Box>
+      ) : (
+        <Text color={mono ? undefined : textBase} wrap="wrap">
+          {safeMessage}
+        </Text>
+      )}
       {pendingCount ? (
         <Text color={mono ? undefined : textMuted}>{`+${pendingCount} more`}</Text>
       ) : null}

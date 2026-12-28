@@ -194,7 +194,7 @@ test("UI Ink render: full App shell (Fullscreen, Mini, and Mono pure-ASCII)", ()
     ),
   );
   assert.equal(fullOut.includes("agy-opencode"), true);
-  assert.equal(fullOut.includes("auto"), true);
+  assert.equal(fullOut.includes("Build"), true);
 
   const miniOut = stripAnsi(
     renderToString(
@@ -382,6 +382,7 @@ function createInteractiveStreams(columns = 100, rows = 30) {
     stdout,
     stdin,
     getAll: () => stripAnsi(frames),
+    getRaw: () => frames,
     getLatest: () => stripAnsi(lastFrame),
     clear: () => {
       frames = "";
@@ -1166,10 +1167,10 @@ test("UI regression: SGR mouse hover, click tabs, mode/model/sparkline reactivit
     io.stdin.write("\x1b[<35;62;4M");
     await waitFor(() => io.getAll().includes("sessions"));
 
-    // Clicking `mode` (`auto`, y=5, x=61) cycles mode to `plan`
+    // Clicking `mode` (`Build`, y=5, x=61) toggles mode to `Plan`
     io.clear();
     io.stdin.write("\x1b[<0;61;5M");
-    await waitFor(() => io.getAll().includes("plan"));
+    await waitFor(() => io.getAll().includes("Plan"));
 
     // Clicking `model` (y=6, x=62) opens Model Picker modal; clicking outside (x=2, y=2) closes it
     io.clear();
@@ -1364,8 +1365,8 @@ test("UI regression: Sidebar & PromptBox thinking effort stay synced across ACP 
   try {
     await waitFor(
       () =>
-        io.getAll().includes("plan \u00b7 low \u00b7 unified") &&
-        io.getAll().includes("plan \u00b7 Gemini Helium \u00b7 low") &&
+        io.getAll().includes("Plan \u00b7 low \u00b7 unified") &&
+        io.getAll().includes("Plan \u00b7 Gemini Helium \u00b7 low") &&
         io.getAll().includes("acp v1.6.4"),
     );
     // Allow any trailing notifications to settle and confirm effort was NOT overwritten to high
@@ -1374,9 +1375,9 @@ test("UI regression: Sidebar & PromptBox thinking effort stay synced across ACP 
     io.stdin.write("\x1b[<35;85;4M"); // hover title to force fresh frame check
     await waitFor(() => io.getAll().includes("sessions"));
     const settled = io.getAll();
-    assert.equal(settled.includes("plan \u00b7 low \u00b7 unified"), true);
-    assert.equal(settled.includes("plan \u00b7 Gemini Helium \u00b7 low"), true);
-    assert.equal(settled.includes("plan \u00b7 high"), false);
+    assert.equal(settled.includes("Plan \u00b7 low \u00b7 unified"), true);
+    assert.equal(settled.includes("Plan \u00b7 Gemini Helium \u00b7 low"), true);
+    assert.equal(settled.includes("Plan \u00b7 high"), false);
   } finally {
     inst.unmount();
   }
@@ -2116,7 +2117,7 @@ test("UI v0.3: [#N copy], /copy code N, /find, /export, custom snippet, /doctor,
     // /doctor
     io.clear();
     await typeAndEnter(io.stdin, "/doctor");
-    await waitFor(() => stripAnsi(io.getAll()).includes("agyui Doctor (v0.3.0)"));
+    await waitFor(() => stripAnsi(io.getAll()).includes("agyui Doctor (v0.3.5)"));
 
     // F1 opens ShortcutsModal, Esc closes
     io.clear();
@@ -2137,5 +2138,1148 @@ test("UI v0.3: [#N copy], /copy code N, /find, /export, custom snippet, /doctor,
   } finally {
     inst.unmount();
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("UI regression: PromptBox spans full containerWidth in Session/Mini while Home stays capped at 75", () => {
+  const theme = resolveNamedTheme("tokyonight", "dark", "root");
+  const fullOut = stripAnsi(
+    renderToString(
+      <PromptBox
+        value="full width check"
+        terminalWidth={120}
+        containerWidth={120}
+        accentColor={theme.hue.blue["400"]}
+        bgBase={theme.background.base}
+        surfaceColor={theme.background.raised.base}
+        textColor={theme.text.base}
+        mutedColor={theme.text.muted}
+        modeLabel="plan"
+        modelLabel="Gemini Helium"
+        effortLabel="low"
+        animations={false}
+      />,
+      120,
+    ),
+  );
+  const fullCapLine = fullOut.split("\n").find((l) => l.includes("\u2579\u2580"));
+  assert.ok(fullCapLine, "Expected half-block bottom cap line in full-width PromptBox");
+  assert.equal([...fullCapLine.trimEnd()].length, 120);
+
+  const homeOut = stripAnsi(
+    renderToString(
+      <PromptBox
+        value="home width check"
+        terminalWidth={120}
+        accentColor={theme.hue.blue["400"]}
+        bgBase={theme.background.base}
+        surfaceColor={theme.background.raised.base}
+        textColor={theme.text.base}
+        mutedColor={theme.text.muted}
+        modeLabel="plan"
+        modelLabel="Gemini Helium"
+        effortLabel="low"
+        animations={false}
+      />,
+      120,
+    ),
+  );
+  const homeCapLine = homeOut.split("\n").find((l) => l.includes("\u2579\u2580"));
+  assert.ok(homeCapLine, "Expected half-block bottom cap line in Home PromptBox");
+  assert.equal([...homeCapLine.trimEnd()].length, 75);
+});
+
+test("UI regression: Sidebar renders inline progress bars for Quota and Context rows (color & mono)", () => {
+  const theme = resolveNamedTheme("tokyonight", "dark", "root");
+  const usageGroups = [
+    {
+      name: "Gemini Models",
+      buckets: [
+        { id: "gw", name: "weekly", window: "weekly", remainingFraction: 0.88 },
+        { id: "g5", name: "5h", window: "5h", remainingFraction: 0.56 },
+      ],
+    },
+    {
+      name: "Claude and GPT models",
+      buckets: [
+        { id: "cw", name: "weekly", window: "weekly", remainingFraction: 0.93 },
+        { id: "c5", name: "5h", window: "5h", remainingFraction: 1.0 },
+      ],
+    },
+  ];
+
+  const colorOut = stripAnsi(
+    renderToString(
+      <Sidebar
+        width={38}
+        height={24}
+        paneMode="sidebar"
+        sessionTitle="Bar Test"
+        titleShimmerActive={false}
+        agyMode="auto"
+        modelLabel="Gemini Neon"
+        effortLabel="high"
+        diffMode="unified"
+        transportLabel="acp"
+        contextUsed={78_000}
+        contextSize={100_000}
+        usageGroups={usageGroups}
+        usageHistory={[0.88, 0.56, 0.93, 1.0]}
+        mcpServers={[]}
+        modifiedFiles={[]}
+        conversations={[]}
+        selectedConversationIdx={0}
+        shellEntries={[]}
+        shellInput=""
+        shellFocused={false}
+        shellScrollOffset={0}
+        theme={theme}
+        accentColor={theme.hue.blue["400"]}
+        animations={false}
+      />,
+      38,
+      24,
+    ),
+  );
+  assert.equal(colorOut.includes("\u2588"), true, "Expected filled block bar glyph in color Quota/ctx");
+  assert.equal(colorOut.includes("\u2591"), true, "Expected empty shade bar glyph in color Quota/ctx");
+  assert.equal(colorOut.includes("weekly"), true, "Expected full 'weekly' label without truncation");
+  assert.equal(colorOut.includes("wee~"), false, "Expected 'weekly' not to be clipped to 'wee~'");
+  assert.equal(colorOut.includes("5h"), true, "Expected '5h' label");
+  assert.equal(colorOut.includes("88%"), true);
+  assert.equal(colorOut.includes("56%"), true);
+  assert.equal(colorOut.includes("93%"), true);
+  assert.equal(colorOut.includes("100%"), true);
+  assert.equal(colorOut.includes("(78%)!"), true);
+  // Check single-row integrity: Quota header (row 10) -> group (11) -> 2 buckets (12,13) -> group 2 (14) -> 2 buckets (15,16)
+  const lines = colorOut.split("\n");
+  const quotaIdx = lines.findIndex((l) => l.trim().startsWith("Quota"));
+  assert.ok(quotaIdx >= 0);
+  assert.equal(lines[quotaIdx + 2].includes("88%"), true);
+  assert.equal(lines[quotaIdx + 3].includes("56%"), true);
+  assert.equal(lines[quotaIdx + 5].includes("93%"), true);
+  assert.equal(lines[quotaIdx + 6].includes("100%"), true);
+
+  const monoOut = renderToString(
+    <Sidebar
+      width={38}
+      height={24}
+      paneMode="sidebar"
+      sessionTitle="Bar Test"
+      titleShimmerActive={false}
+      agyMode="auto"
+      modelLabel="Gemini Neon"
+      effortLabel="high"
+      diffMode="unified"
+      transportLabel="acp"
+      contextUsed={78_000}
+      contextSize={100_000}
+      usageGroups={usageGroups}
+      usageHistory={[0.88, 0.56, 0.93, 1.0]}
+      mcpServers={[]}
+      modifiedFiles={[]}
+      conversations={[]}
+      selectedConversationIdx={0}
+      shellEntries={[]}
+      shellInput=""
+      shellFocused={false}
+      shellScrollOffset={0}
+      theme={theme}
+      accentColor={theme.hue.blue["400"]}
+      animations={false}
+      mono
+    />,
+    38,
+    24,
+  );
+  const monoStripped = stripAnsi(monoOut);
+  assert.equal(monoStripped.includes("#"), true);
+  assert.equal(monoStripped.includes("-"), true);
+  assert.equal(/[^\t\r\n\x20-\x7e]/.test(monoStripped), false);
+});
+
+test("UI regression: PromptBox hover feedback for tab_mode & input area, plus live Home SGR mouse interaction", async () => {
+  const theme = resolveNamedTheme("agy-opencode", "dark", "root");
+  const prevLevel = chalk.level;
+  chalk.level = 3;
+  const hexToRgb = (hex: string): [number, number, number] => {
+    const clean = hex.replace(/^#/, "");
+    return [
+      Number.parseInt(clean.slice(0, 2), 16),
+      Number.parseInt(clean.slice(2, 4), 16),
+      Number.parseInt(clean.slice(4, 6), 16),
+    ];
+  };
+  const fgTrueColor = (hex: string) => {
+    const [r, g, b] = hexToRgb(hex);
+    return `\x1b[38;2;${r};${g};${b}m`;
+  };
+  const bgTrueColor = (hex: string) => {
+    const [r, g, b] = hexToRgb(hex);
+    return `\x1b[48;2;${r};${g};${b}m`;
+  };
+  const accentAnsi = fgTrueColor(theme.hue.purple["400"]);
+  const hoverBgAnsi = bgTrueColor(theme.background.raised.high);
+  const baseBgAnsi = bgTrueColor(theme.background.raised.base);
+
+  try {
+  // 1. Static render checks for hoveredFooterTarget="tab_mode" and hoveredInput
+  const normalPrompt = renderToString(
+    <PromptBox
+      value=""
+      terminalWidth={90}
+      accentColor={theme.hue.purple["400"]}
+      bgBase={theme.background.base}
+      surfaceColor={theme.background.raised.base}
+      hoverSurfaceColor={theme.background.raised.high}
+      textColor={theme.text.base}
+      mutedColor={theme.text.muted}
+      modeLabel="plan"
+      modelLabel="Gemini Helium"
+      effortLabel="low"
+      animations={false}
+    />,
+    90,
+  );
+  const tabHoverPrompt = renderToString(
+    <PromptBox
+      value=""
+      terminalWidth={90}
+      accentColor={theme.hue.purple["400"]}
+      bgBase={theme.background.base}
+      surfaceColor={theme.background.raised.base}
+      hoverSurfaceColor={theme.background.raised.high}
+      textColor={theme.text.base}
+      mutedColor={theme.text.muted}
+      modeLabel="plan"
+      modelLabel="Gemini Helium"
+      effortLabel="low"
+      hoveredFooterTarget={{ kind: "tab_mode" }}
+      animations={false}
+    />,
+    90,
+  );
+  const inputHoverPrompt = renderToString(
+    <PromptBox
+      value=""
+      terminalWidth={90}
+      accentColor={theme.hue.purple["400"]}
+      bgBase={theme.background.base}
+      surfaceColor={theme.background.raised.base}
+      hoverSurfaceColor={theme.background.raised.high}
+      textColor={theme.text.base}
+      mutedColor={theme.text.muted}
+      modeLabel="plan"
+      modelLabel="Gemini Helium"
+      effortLabel="low"
+      hoveredInput
+      animations={false}
+    />,
+    90,
+  );
+  const monoTabHoverPrompt = renderToString(
+    <PromptBox
+      value=""
+      terminalWidth={90}
+      accentColor={theme.hue.purple["400"]}
+      bgBase={theme.background.base}
+      surfaceColor={theme.background.raised.base}
+      hoverSurfaceColor={theme.background.raised.high}
+      textColor={theme.text.base}
+      mutedColor={theme.text.muted}
+      modeLabel="plan"
+      modelLabel="Gemini Helium"
+      effortLabel="low"
+      hoveredFooterTarget={{ kind: "tab_mode" }}
+      animations={false}
+      mono
+    />,
+    90,
+  );
+
+  assert.equal(tabHoverPrompt.includes(`${accentAnsi}tab mode`), true, "Expected tab mode highlighted in accentColor");
+  assert.equal(inputHoverPrompt.includes(hoverBgAnsi), true, "Expected hoveredInput to use hoverSurfaceColor");
+  assert.equal(normalPrompt.includes(baseBgAnsi), true, "Expected non-hovered PromptBox to use surfaceColor");
+  assert.equal(normalPrompt.includes(hoverBgAnsi), false, "Expected non-hovered PromptBox not to use hoverSurfaceColor");
+  assert.equal(monoTabHoverPrompt.includes("\x1b[7m"), true, "Expected mono tab_mode hover to use inverse");
+  assert.equal(/[^\t\r\n\x20-\x7e]/.test(stripAnsi(monoTabHoverPrompt)), false);
+
+  // 2. Live Home screen SGR mouse interaction with odd dimensions (119x27)
+  const cols = 119;
+  const rows = 27;
+  const io = createInteractiveStreams(cols, rows);
+  const inst = render(
+    <App
+      disableAcp
+      disableControlPlane
+      initialSidebar="hide"
+      initialMode="plan"
+      initialModel="gemini-helium"
+      initialEffort="low"
+      initialAnimations={false}
+    />,
+    {
+      stdout: io.stdout as unknown as NodeJS.WriteStream,
+      stdin: io.stdin as unknown as NodeJS.ReadStream,
+      patchConsole: false,
+      exitOnCtrlC: false,
+      interactive: true,
+    },
+  );
+  try {
+    await new Promise((r) => setTimeout(r, 80));
+
+    // Measure exact rendered positions from the live frame output (1-based rows & cols)
+    const getFrameLines = () => stripAnsi(io.getAll()).split(/\r?\n/);
+    let frameLines = getFrameLines();
+    const findLineAndCol = (needle: string): { row: number; col: number } => {
+      for (let i = frameLines.length - 1; i >= 0; i--) {
+        const idx = frameLines[i].indexOf(needle);
+        if (idx >= 0) {
+          // Return relative row within the last rendered frame (at most `rows` lines)
+          const frameStart = Math.max(0, frameLines.length - rows);
+          return { row: i - frameStart + 1, col: idx + 1 };
+        }
+      }
+      return { row: -1, col: -1 };
+    };
+
+    const placeholderPos = findLineAndCol("Ask AGY anything");
+    const planPos = findLineAndCol("Plan");
+    const modelPos = findLineAndCol("gemini-helium");
+    const tabModePos = findLineAndCol("tab mode");
+    assert.ok(placeholderPos.row > 0, `Could not find placeholder in frame:\n${frameLines.slice(-rows).join("\n")}`);
+    assert.ok(planPos.row > 0, "Could not find Plan in Home footer");
+    assert.ok(modelPos.row > 0, "Could not find gemini-helium in Home footer");
+    assert.ok(tabModePos.row > 0, "Could not find tab mode in Home footer");
+
+    // Hover text box input area -> swaps surface from baseBgAnsi to hoverBgAnsi
+    io.clear();
+    io.stdin.write(`\x1b[<35;${placeholderPos.col + 4};${placeholderPos.row}M`);
+    await waitFor(() => io.getRaw().includes(hoverBgAnsi) && !io.getRaw().includes(baseBgAnsi));
+
+    // Type "hello world", then click between "hello" and "world" (col + 6) and insert "X"
+    io.clear();
+    io.stdin.write("hello world");
+    await waitFor(() => io.getAll().includes("hello world"));
+    frameLines = getFrameLines();
+    const textPos = findLineAndCol("hello world");
+    assert.ok(textPos.row > 0, "Could not find typed text in Home PromptBox");
+
+    io.clear();
+    // Click on the 'w' of "world" (offset 6 inside "hello world")
+    io.stdin.write(`\x1b[<0;${textPos.col + 6};${textPos.row}M`);
+    await new Promise((r) => setTimeout(r, 40));
+    io.stdin.write("X");
+    await waitFor(() => io.getAll().includes("hello X\u258fworld"));
+
+    // Hover & click `Plan` -> highlights in purple and toggles to `Build`
+    io.clear();
+    io.stdin.write(`\x1b[<35;${planPos.col};${planPos.row}M`);
+    await waitFor(() => io.getRaw().includes(accentAnsi));
+    io.clear();
+    io.stdin.write(`\x1b[<0;${planPos.col};${planPos.row}M`);
+    await waitFor(() => io.getAll().includes("Build"));
+
+    // Hover & click `tab mode` -> highlights in Build's blue accent and toggles back to `Plan`
+    io.clear();
+    io.stdin.write(`\x1b[<35;${tabModePos.col + 2};${tabModePos.row}M`);
+    await waitFor(() => io.getRaw().includes("tab mode") && io.getRaw().includes(`${fgTrueColor(theme.hue.blue["400"])}tab mode`));
+    io.clear();
+    io.stdin.write(`\x1b[<0;${tabModePos.col + 2};${tabModePos.row}M`);
+    await waitFor(() => io.getAll().includes("Plan"));
+
+    // Hover & click `gemini-helium` -> highlights in Plan's purple accent and opens Model Picker modal ("Select Model")
+    io.clear();
+    const modelPosAfter = findLineAndCol("gemini-helium");
+    const targetModelCol = modelPosAfter.col > 0 ? modelPosAfter.col : modelPos.col;
+    const targetModelRow = modelPosAfter.row > 0 ? modelPosAfter.row : modelPos.row;
+    io.stdin.write(`\x1b[<35;${targetModelCol + 2};${targetModelRow}M`);
+    await waitFor(() => io.getRaw().includes(`${fgTrueColor(theme.hue.purple["400"])}gemini-helium`));
+    io.clear();
+    io.stdin.write(`\x1b[<0;${targetModelCol + 2};${targetModelRow}M`);
+    await waitFor(() => io.getAll().includes("Select Model"));
+  } finally {
+    inst.unmount();
+  }
+  } finally {
+    chalk.level = prevLevel;
+  }
+});
+
+test("UI FR-10: universal mouse coverage (Toast, BottomBar, Preflight+Sidebar, Modals, FindBar, Queued, Thinking, JumpBottom & Scrollbar)", async () => {
+  const cols = 119;
+  const rows = 27;
+  const theme = resolveNamedTheme("agy-opencode", "dark", "root");
+  const prevLevel = chalk.level;
+  chalk.level = 3;
+  const fgTrueColor = (hex: string) => {
+    const clean = hex.replace(/^#/, "");
+    return `\x1b[38;2;${Number.parseInt(clean.slice(0, 2), 16)};${Number.parseInt(clean.slice(2, 4), 16)};${Number.parseInt(clean.slice(4, 6), 16)}m`;
+  };
+  const planAccent = fgTrueColor(theme.hue.purple["400"]);
+
+  const getLatestFrame = (io: ReturnType<typeof createInteractiveStreams>) =>
+    stripAnsi(io.getAll()).split(/\r?\n/).slice(-rows).join("\n");
+  const makeFinder = (io: ReturnType<typeof createInteractiveStreams>) => (needle: string) => {
+    const lines = stripAnsi(io.getAll()).split(/\r?\n/);
+    const frameStart = Math.max(0, lines.length - rows);
+    for (let i = lines.length - 1; i >= frameStart; i--) {
+      const tail = lines[i].length > cols ? lines[i].slice(-cols) : lines[i];
+      const idx = tail.indexOf(needle);
+      if (idx >= 0) return { row: i - frameStart + 1, col: idx + 1, line: tail };
+    }
+    return { row: -1, col: -1, line: "" };
+  };
+
+  try {
+    // 1. Home screen: Toast dismiss, Bottom status bar (`theme`, `diff`, `git`, `transport`)
+    const ioHome = createInteractiveStreams(cols, rows);
+    const instHome = render(
+      <App
+        disableAcp
+        disableControlPlane
+        initialSidebar="hide"
+        initialMode="plan"
+        initialThemeName="agy-opencode"
+        initialAnimations={false}
+        gitStatusProvider={async () => ({ branch: "feat-mouse", dirtyCount: 2 })}
+      />,
+      {
+        stdout: ioHome.stdout as unknown as NodeJS.WriteStream,
+        stdin: ioHome.stdin as unknown as NodeJS.ReadStream,
+        patchConsole: false,
+        exitOnCtrlC: false,
+        interactive: true,
+      },
+    );
+    try {
+      await waitFor(() => stripAnsi(ioHome.getAll()).includes("feat-mouse"));
+      const find = makeFinder(ioHome);
+
+      // Click Toast to dismiss it without triggering anything underneath
+      const toastPos = find("Theme: agy-opencode");
+      const diffPosInitial = find("unified diff");
+      const diffNeedle = diffPosInitial.row > 0 ? "unified diff" : "split diff";
+      const dPos = find(diffNeedle);
+      const gitPos = find("feat-mouse");
+      const initLines = stripAnsi(ioHome.getAll()).split(/\r?\n/);
+      const bottomLine = initLines[initLines.length - 1] ?? "";
+      const themeCol0 = bottomLine.indexOf("agy-opencode");
+
+      assert.ok(toastPos.row > 0, "Expected startup toast to be visible");
+      assert.ok(dPos.row > 0, "Expected diff mode pill on bottom status bar");
+      assert.ok(gitPos.row > 0, "Expected git branch pill on bottom status bar");
+      assert.ok(themeCol0 >= 0, "Expected theme name on bottom status bar");
+
+      ioHome.clear();
+      ioHome.stdin.write(`\x1b[<0;${toastPos.col + 2};${toastPos.row}M`);
+      await waitFor(() => {
+        const s = stripAnsi(ioHome.getAll());
+        return s.includes("Ask AGY anything") && !s.includes("Theme: agy-opencode");
+      });
+
+      // Bottom bar: click `git` pill shows git branch toast
+      ioHome.clear();
+      ioHome.stdin.write(`\x1b[<0;${gitPos.col + 1};${gitPos.row}M`);
+      await waitFor(() => stripAnsi(ioHome.getAll()).includes("Branch feat-mouse (2 dirty)"));
+
+      // Bottom bar: click `theme` pill opens Theme Picker modal (before `diff` changes rightText width)
+      ioHome.clear();
+      ioHome.stdin.write(`\x1b[<0;${themeCol0 + 2};${rows}M`);
+      await waitFor(() => stripAnsi(ioHome.getAll()).includes("Themes ("));
+
+      // Close Theme Picker by clicking outside (top-left corner 1,1)
+      ioHome.clear();
+      ioHome.stdin.write("\x1b[<0;1;1M");
+      await waitFor(() => {
+        const s = stripAnsi(ioHome.getAll());
+        return s.includes("Ask AGY anything") && !s.includes("live preview");
+      });
+
+      // Bottom bar: click `diff` to cycle diff view (`auto` -> `split`)
+      ioHome.clear();
+      ioHome.stdin.write(`\x1b[<0;${dPos.col + 1};${dPos.row}M`);
+      await waitFor(() => stripAnsi(ioHome.getAll()).includes("Diff view:"));
+
+      // Open ShortcutsModal via F1, hover `esc / F1` on the title row and click to close
+      ioHome.clear();
+      ioHome.stdin.write("\x1bOP"); // F1
+      await waitFor(() => stripAnsi(ioHome.getAll()).includes("Keyboard & Mouse Shortcuts"));
+      const shortcutsTitle = find("Keyboard & Mouse Shortcuts");
+      const closeCol0 = shortcutsTitle.line.indexOf("esc / F1");
+      assert.ok(
+        shortcutsTitle.row > 0 && closeCol0 >= 0,
+        "Expected esc / F1 close label on ShortcutsModal title row",
+      );
+      ioHome.clear();
+      ioHome.stdin.write(`\x1b[<35;${closeCol0 + 2};${shortcutsTitle.row}M`);
+      await waitFor(() => {
+        const raw = ioHome.getRaw();
+        return raw.includes(planAccent) && raw.includes("esc / F1");
+      });
+      ioHome.clear();
+      ioHome.stdin.write(`\x1b[<0;${closeCol0 + 2};${shortcutsTitle.row}M`);
+      await waitFor(() => {
+        const s = stripAnsi(ioHome.getAll());
+        return s.includes("Ask AGY anything") && !s.includes("Keyboard & Mouse Shortcuts");
+      });
+    } finally {
+      instHome.unmount();
+    }
+
+    // 2. Paste preview modal: click `e expand inline`
+    const ioPaste = createInteractiveStreams(cols, rows);
+    const instPaste = render(
+      <App
+        disableAcp
+        disableControlPlane
+        initialSidebar="hide"
+        initialAnimations={false}
+      />,
+      {
+        stdout: ioPaste.stdout as unknown as NodeJS.WriteStream,
+        stdin: ioPaste.stdin as unknown as NodeJS.ReadStream,
+        patchConsole: false,
+        exitOnCtrlC: false,
+        interactive: true,
+      },
+    );
+    try {
+      await waitFor(() => stripAnsi(ioPaste.getAll()).includes("Ask AGY anything"));
+      // Bracketed paste of 5 lines collapses into [Pasted 5 lines] chip
+      ioPaste.stdin.write("\x1b[200~line1\nline2\nline3\nline4\nline5\x1b[201~");
+      await waitFor(() => stripAnsi(ioPaste.getAll()).includes("[Pasted 5 lines]"));
+      const findP = makeFinder(ioPaste);
+      const chipPos = findP("[Pasted 5 lines]");
+      assert.ok(chipPos.row > 0, "Expected [Pasted 5 lines] chip in PromptBox");
+
+      // Click chip -> opens PreviewModal with `e expand inline`
+      ioPaste.clear();
+      ioPaste.stdin.write(`\x1b[<0;${chipPos.col + 3};${chipPos.row}M`);
+      await waitFor(() => stripAnsi(ioPaste.getAll()).includes("e expand inline"));
+
+      // Click `e expand inline` -> expands paste inline and closes modal
+      const expPos = findP("e expand inline");
+      assert.ok(expPos.row > 0, "Expected e expand inline footer action");
+      ioPaste.clear();
+      ioPaste.stdin.write(`\x1b[<0;${expPos.col + 3};${expPos.row}M`);
+      await waitFor(() => {
+        const s = stripAnsi(ioPaste.getAll());
+        return !s.includes("e expand inline") && s.includes("line1") && s.includes("line5");
+      });
+    } finally {
+      instPaste.unmount();
+    }
+
+    // 3. Session screen: Preflight+Sidebar Y alignment, Thinking chip/header toggle, Queued pop, Find bar, JumpBottom & Scrollbar
+    let releaseTurn: (() => void) | null = null;
+    let turnNum = 0;
+    const scriptedSession = async (prompt: string, _opts: any, onEvent: any) => {
+      turnNum += 1;
+      if (turnNum === 1) {
+        onEvent({ type: "reasoning_delta", text: "Deep internal chain of thought" });
+        const longReply = Array.from({ length: 24 }, (_, i) => `ALPHA_ROW_${i + 1} ${prompt}`).join("\n\n");
+        onEvent({ type: "text_delta", text: longReply });
+        onEvent({ type: "turn_done" });
+      } else {
+        onEvent({ type: "text_delta", text: "Hold busy..." });
+        await new Promise<void>((res) => {
+          releaseTurn = res;
+        });
+        onEvent({ type: "text_delta", text: "Done busy" });
+        onEvent({ type: "turn_done" });
+      }
+    };
+
+    const ioSess = createInteractiveStreams(cols, rows);
+    const instSess = render(
+      <App
+        disableAcp
+        disableControlPlane
+        initialSidebar="show"
+        initialMode="auto"
+        initialAnimations={false}
+        fallbackStreamRunner={scriptedSession}
+        preflightCheck={async () => ({ available: false, error: "missing agy" })}
+      />,
+      {
+        stdout: ioSess.stdout as unknown as NodeJS.WriteStream,
+        stdin: ioSess.stdin as unknown as NodeJS.ReadStream,
+        patchConsole: false,
+        exitOnCtrlC: false,
+        interactive: true,
+      },
+    );
+    try {
+      await waitFor(() => stripAnsi(ioSess.getAll()).includes("[dismiss]"));
+      const findS = makeFinder(ioSess);
+
+      // Verify Sidebar `agents` tab click works accurately even WITH preflight banner visible (row shifted by +1)
+      const agentsTab = findS("agents");
+      const infoTab = findS("info");
+      const dismissPos = findS("[dismiss]");
+      assert.ok(agentsTab.row > 0, "Expected agents tab in Sidebar");
+      assert.ok(infoTab.row > 0, "Expected info tab in Sidebar");
+      assert.ok(dismissPos.row > 0, "Expected [dismiss] on preflight banner");
+      ioSess.clear();
+      ioSess.stdin.write(`\x1b[<0;${agentsTab.col + 1};${agentsTab.row}M`);
+      await waitFor(() => stripAnsi(ioSess.getAll()).includes("Agent View"));
+
+      // Switch back to `info` tab
+      ioSess.clear();
+      ioSess.stdin.write(`\x1b[<0;${infoTab.col + 1};${infoTab.row}M`);
+      await waitFor(() => stripAnsi(ioSess.getAll()).includes("Quota"));
+
+      // Click preflight `[dismiss]`
+      ioSess.clear();
+      ioSess.stdin.write(`\x1b[<0;${dismissPos.col + 2};${dismissPos.row}M`);
+      await waitFor(() => {
+        const s = stripAnsi(ioSess.getAll());
+        return s.length > 0 && !s.includes("agy CLI not found on PATH");
+      });
+
+      // Send Turn 1 (emits reasoning + 24 lines)
+      await typeAndEnter(ioSess.stdin, "SEEKME");
+      await waitFor(() => stripAnsi(ioSess.getAll()).includes("ALPHA_ROW_24"));
+
+      // Open Ctrl+F Find bar, search "SEEKME" (matches both user msg and assistant reply -> 2 matches),
+      // then click `Enter/n next`, `N prev`, and `Esc close`
+      ioSess.stdin.write("\x06"); // Ctrl+F
+      await waitFor(() => stripAnsi(ioSess.getAll()).includes("Find:"));
+      ioSess.stdin.write("SEEKME");
+      await waitFor(() => stripAnsi(ioSess.getAll()).includes("1/2]"));
+
+      const nextBtn = findS("Enter/n next");
+      const prevBtn = findS("N prev");
+      const closeBtn = findS("Esc close");
+      assert.ok(nextBtn.row > 0, "Expected Enter/n next button in Find bar");
+      assert.ok(prevBtn.row > 0, "Expected N prev button in Find bar");
+      assert.ok(closeBtn.row > 0, "Expected Esc close button in Find bar");
+      ioSess.clear();
+      ioSess.stdin.write(`\x1b[<0;${nextBtn.col + 2};${nextBtn.row}M`);
+      await waitFor(() => stripAnsi(ioSess.getAll()).includes("2/2]"));
+
+      ioSess.clear();
+      ioSess.stdin.write(`\x1b[<0;${prevBtn.col + 1};${prevBtn.row}M`);
+      await waitFor(() => stripAnsi(ioSess.getAll()).includes("1/2]"));
+
+      ioSess.clear();
+      ioSess.stdin.write(`\x1b[<0;${closeBtn.col + 2};${closeBtn.row}M`);
+      await waitFor(() => {
+        const s = stripAnsi(ioSess.getAll());
+        return s.length > 0 && !s.includes("Esc close");
+      });
+
+      // Scroll to top using mouse wheel up -> click `▸ Thinking · Ctrl+O` to reveal, then click `▾ Thinking` to collapse
+      for (let i = 0; i < 20; i++) {
+        ioSess.stdin.write("\x1b[<64;10;5M");
+        await new Promise((r) => setTimeout(r, 8));
+      }
+      await waitFor(() => stripAnsi(ioSess.getAll()).includes("Thinking \u00b7 Ctrl+O"));
+      const chipThink = findS("Thinking \u00b7 Ctrl+O");
+      assert.ok(chipThink.row > 0, "Expected collapsed thinking chip");
+      ioSess.clear();
+      ioSess.stdin.write(`\x1b[<0;${chipThink.col + 2};${chipThink.row}M`);
+      await waitFor(() => stripAnsi(ioSess.getAll()).includes("Deep internal chain of thought"));
+
+      const expandedThink = findS("\u25be Thinking");
+      const jumpPos = findS("scrolled -");
+      assert.ok(expandedThink.row > 0, "Expected expanded thinking header");
+      assert.ok(jumpPos.row > 0, "Expected jump-to-bottom pill while scrolled up");
+      ioSess.clear();
+      ioSess.stdin.write(`\x1b[<0;${expandedThink.col + 2};${expandedThink.row}M`);
+      await waitFor(() => {
+        const s = stripAnsi(ioSess.getAll());
+        return s.includes("Thinking \u00b7 Ctrl+O") && !s.includes("Deep internal chain of thought");
+      });
+
+      // Click jump-to-bottom pill (`[scrolled -...L · PgDn or click to bottom]`)
+      await new Promise((r) => setTimeout(r, 30));
+      ioSess.clear();
+      ioSess.stdin.write(`\x1b[<0;${jumpPos.col + 4};${jumpPos.row}M`);
+      await waitFor(() => ioSess.getAll().length > 0 && !getLatestFrame(ioSess).includes("scrolled -"));
+
+      // Scrollbar click at row 6 (below floating toast) & drag down to bottom
+      const sessLines = getLatestFrame(ioSess).split(/\r?\n/);
+      let sbCol = -1;
+      for (let i = 5; i <= Math.min(14, sessLines.length - 1); i++) {
+        const tail = sessLines[i].length > cols ? sessLines[i].slice(-cols) : sessLines[i];
+        const mainSlice = tail.slice(0, 77);
+        const idxBlock = mainSlice.lastIndexOf("\u2588");
+        const idxTrack = mainSlice.lastIndexOf("\u2502");
+        if (idxBlock >= 0) {
+          sbCol = idxBlock + 1;
+          break;
+        }
+        if (idxTrack >= 0) {
+          sbCol = idxTrack + 1;
+          break;
+        }
+      }
+      assert.ok(sbCol > 0, "Expected vertical scrollbar column in Session transcript");
+      ioSess.clear();
+      ioSess.stdin.write(`\x1b[<0;${sbCol};6M`);
+      await waitFor(() => getLatestFrame(ioSess).includes("scrolled -"));
+      const dragEndRow = Math.max(7, jumpPos.row - 1);
+      ioSess.clear();
+      ioSess.stdin.write(`\x1b[<32;${sbCol};${dragEndRow}M\x1b[<0;${sbCol};${dragEndRow}m`);
+      await waitFor(() => ioSess.getAll().length > 0 && !getLatestFrame(ioSess).includes("scrolled -"));
+
+      // Start Turn 2 (stays busy) -> queue a follow-up -> click Queued (1) chip to pop it back
+      await typeAndEnter(ioSess.stdin, "BUSY");
+      await waitFor(() => stripAnsi(ioSess.getAll()).includes("Hold busy..."));
+      await typeAndEnter(ioSess.stdin, "QUEUED_ITEM");
+      await waitFor(() => stripAnsi(ioSess.getAll()).includes("Queued (1)"));
+      const qPos = findS("Queued (1)");
+      assert.ok(qPos.row > 0, "Expected Queued (1) chip");
+      ioSess.clear();
+      ioSess.stdin.write(`\x1b[<0;${qPos.col + 2};${qPos.row}M`);
+      await waitFor(() => {
+        const s = stripAnsi(ioSess.getAll());
+        return !s.includes("Queued (1)") && s.includes("QUEUED_ITEM");
+      });
+    } finally {
+      if (releaseTurn) (releaseTurn as () => void)();
+      instSess.unmount();
+    }
+
+    // 4. --mono pure 7-bit ASCII checks for dismissable/hovered ToastNotification & hovered close ModalPicker
+    const monoToast = renderToString(
+      <ToastNotification
+        title="Notice"
+        message="Saved theme"
+        terminalWidth={60}
+        accentColor={theme.hue.blue["400"]}
+        surfaceBg={theme.background.raised.high}
+        textBase={theme.text.base}
+        textMuted={theme.text.muted}
+        hovered
+        dismissable
+        mono
+      />,
+      60,
+    );
+    assert.equal(stripAnsi(monoToast).includes("x"), true);
+    assert.equal(/[^\t\r\n\x20-\x7e]/.test(stripAnsi(monoToast)), false);
+
+    const monoModal = renderToString(
+      <ModalPicker
+        inline
+        title="Themes"
+        query=""
+        options={[{ id: "a", label: "agy-opencode" }]}
+        selectedIndex={0}
+        terminalWidth={80}
+        terminalHeight={24}
+        dialogTheme={theme}
+        accentColor={theme.hue.blue["400"]}
+        closeHovered
+        mono
+      />,
+      80,
+      24,
+    );
+    assert.equal(monoModal.includes("\x1b[7m"), true, "Expected inverse highlight on mono close hover");
+    assert.equal(/[^\t\r\n\x20-\x7e]/.test(stripAnsi(monoModal)), false);
+  } finally {
+    chalk.level = prevLevel;
+  }
+});
+
+test("UI regression: PromptBox stays rock-steady during rapid thinking & streaming (no twitch, BMP spinner on win32)", async () => {
+  const cols = 120;
+  const rows = 28;
+  const prevEnv = process.env.AGYUI_OCTANT_SPINNER;
+  delete process.env.AGYUI_OCTANT_SPINNER;
+
+  // Track exact number of rendered frames emitted during the hidden-reasoning burst
+  const io = createInteractiveStreams(cols, rows);
+  let frameDuringHiddenReasoning = 0;
+  let inHiddenBurst = false;
+  const origWrite = io.stdout.write;
+  io.stdout.write = (chunk: string | Uint8Array, ...rest: unknown[]) => {
+    const s = String(chunk);
+    if (inHiddenBurst && s.includes("\u2579\u2580")) {
+      frameDuringHiddenReasoning += 1;
+    }
+    return (origWrite as (...a: unknown[]) => boolean).call(io.stdout, chunk, ...rest);
+  };
+
+  let releaseThinking: (() => void) | null = null;
+  let finishAnswer: (() => void) | null = null;
+  const scriptedRunner = async (_prompt: string, _opts: any, onEvent: any) => {
+    for (let i = 1; i <= 30; i++) {
+      onEvent({
+        type: "reasoning_delta",
+        text: `HiddenThought_${i} verifying layout invariants and avoiding redraw storms. `,
+      });
+      await new Promise((r) => setTimeout(r, 4));
+    }
+    await new Promise<void>((res) => {
+      releaseThinking = res;
+    });
+    for (let i = 1; i <= 20; i++) {
+      onEvent({ type: "text_delta", text: `Reply token ${i}. ` });
+      await new Promise((r) => setTimeout(r, 6));
+    }
+    await new Promise<void>((res) => {
+      finishAnswer = res;
+    });
+    onEvent({ type: "turn_done" });
+  };
+
+  const inst = render(
+    <App
+      disableAcp
+      disableControlPlane
+      initialSidebar="auto"
+      initialShowThinking={false}
+      initialAnimations
+      fallbackStreamRunner={scriptedRunner}
+    />,
+    {
+      stdout: io.stdout as unknown as NodeJS.WriteStream,
+      stdin: io.stdin as unknown as NodeJS.ReadStream,
+      patchConsole: false,
+      exitOnCtrlC: false,
+      interactive: true,
+      incrementalRendering: true,
+    },
+  );
+  try {
+    await waitFor(() => stripAnsi(io.getAll()).includes("Ask AGY anything"));
+    io.clear();
+    inHiddenBurst = true;
+    await typeAndEnter(io.stdin, "THINKTEST");
+    await waitFor(() => stripAnsi(io.getAll()).includes("Thinking \u00b7 Ctrl+O"));
+    await waitFor(() => releaseThinking !== null);
+    inHiddenBurst = false;
+
+    // Hidden reasoning of 30 rapid deltas must NOT cause 30 PromptBox redraws
+    assert.equal(
+      frameDuringHiddenReasoning < 15,
+      true,
+      `Expected hidden reasoning burst to avoid redraw storm, got ${frameDuringHiddenReasoning} frames`,
+    );
+
+    // On win32 without AGYUI_OCTANT_SPINNER=1, spinner must not emit astral octants (U+1FBE6 / U+1FBE7)
+    if (process.platform === "win32") {
+      const rawBurst = io.getRaw();
+      assert.equal(rawBurst.includes("\u{1FBE6}"), false, "Unexpected astral U+1FBE6 on win32");
+      assert.equal(rawBurst.includes("\u{1FBE7}"), false, "Unexpected astral U+1FBE7 on win32");
+    }
+
+    // Pressing Ctrl+O while thinking is still buffered must reveal the full accumulated reasoning immediately
+    io.clear();
+    io.stdin.write("\x0f");
+    await waitFor(() => stripAnsi(io.getAll()).includes("HiddenThought_30"));
+
+    // Release assistant answer streaming and verify zero PromptBox cap-row / width twitching
+    io.clear();
+    (releaseThinking as (() => void) | null)?.();
+    await waitFor(() => finishAnswer !== null);
+    (finishAnswer as (() => void) | null)?.();
+    await waitFor(() => stripAnsi(io.getAll()).includes("Reply token 20."));
+
+    const allLines = stripAnsi(io.getAll()).split(/\r?\n/);
+    const capWidths = new Set<number>();
+    for (const l of allLines) {
+      const m = l.match(/\u2579\u2580+/);
+      if (m) capWidths.add([...m[0]].length);
+      assert.equal(
+        [...l].length <= cols * 2,
+        true,
+        `Unexpected oversized line during thinking stream: len=${[...l].length}`,
+      );
+    }
+    assert.equal(capWidths.size <= 1, true, `Expected invariant PromptBox cap width, got ${[...capWidths]}`);
+  } finally {
+    (releaseThinking as (() => void) | null)?.();
+    (finishAnswer as (() => void) | null)?.();
+    inst.unmount();
+    if (prevEnv === undefined) delete process.env.AGYUI_OCTANT_SPINNER;
+    else process.env.AGYUI_OCTANT_SPINNER = prevEnv;
+  }
+});
+
+test("UI MCP modal: Sidebar click opens MCP list, Space/click toggles connect/disconnect, filter & mono ASCII", async () => {
+  const cols = 110;
+  const rows = 26;
+  const theme = resolveNamedTheme("agy-opencode", "dark", "root");
+  let serverState = [
+    { name: "rea", type: "stdio", status: "enabled", command: "npx -y rea-agents@6.5.0 mcp" },
+    { name: "openpencil", type: "stdio", status: "disabled", command: "openpencil-mcp" },
+  ];
+  const toggleCalls: Array<{ name: string; enable: boolean }> = [];
+
+  const io = createInteractiveStreams(cols, rows);
+  const inst = render(
+    <App
+      disableAcp
+      disableControlPlane
+      initialSidebar="show"
+      initialAnimations={false}
+      mcpListProvider={async () => serverState.map((s) => ({ ...s }))}
+      mcpToggleProvider={async (name, enable) => {
+        toggleCalls.push({ name, enable });
+        serverState = serverState.map((s) =>
+          s.name === name ? { ...s, status: enable ? "enabled" : "disabled" } : s,
+        );
+        return { ok: true };
+      }}
+    />,
+    {
+      stdout: io.stdout as unknown as NodeJS.WriteStream,
+      stdin: io.stdin as unknown as NodeJS.ReadStream,
+      patchConsole: false,
+      exitOnCtrlC: false,
+      interactive: true,
+    },
+  );
+
+  const getLatest = () => stripAnsi(io.getAll()).split(/\r?\n/).slice(-rows).join("\n");
+  const findPos = (needle: string) => {
+    const lines = getLatest().split(/\r?\n/);
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const tail = lines[i].length > cols ? lines[i].slice(-cols) : lines[i];
+      const idx = tail.indexOf(needle);
+      if (idx >= 0) return { row: i + 1, col: idx + 1 };
+    }
+    return { row: -1, col: -1 };
+  };
+
+  try {
+    // 1. Sidebar displays MCP (2), rea (Connected), openpencil (Disabled)
+    await waitFor(() => getLatest().includes("MCP (2)") && getLatest().includes("Connected") && getLatest().includes("Disabled"));
+    const mcpHeader = findPos("MCP (2)");
+    assert.ok(mcpHeader.row > 0, "Expected MCP (2) header in Sidebar");
+
+    // 2. Clicking MCP (2) opens MCP Servers modal
+    io.clear();
+    io.stdin.write(`\x1b[<0;${mcpHeader.col + 1};${mcpHeader.row}M`);
+    await waitFor(() => {
+      const s = getLatest();
+      return (
+        s.includes("MCP Servers") &&
+        s.includes("Search MCP servers") &&
+        s.includes("Connected \u2713") &&
+        s.includes("Disabled \u00d7") &&
+        s.includes("1/2 connected") &&
+        s.includes("disconnect space")
+      );
+    });
+
+    // 3. Space toggles selected `rea` -> Disabled × (keeps modal open!)
+    io.clear();
+    io.stdin.write(" ");
+    await waitFor(() => {
+      const s = getLatest();
+      return (
+        s.includes("MCP Servers") &&
+        s.includes("0/2 connected") &&
+        s.includes("connect space")
+      );
+    });
+    assert.deepEqual(toggleCalls[0], { name: "rea", enable: false });
+
+    // 4. Filter by "open" -> shows only openpencil inside modal; click row to connect it
+    io.clear();
+    io.stdin.write("open");
+    await waitFor(() => {
+      const s = getLatest();
+      const hasReaModalRow = s.split(/\r?\n/).some((line) => /\b(\u2503|\u203a| )\s+rea\s+Disabled\s*\u00d7/.test(line));
+      return s.includes("> open") && s.includes("openpencil") && !hasReaModalRow;
+    });
+    const openLineIdx = getLatest()
+      .split(/\r?\n/)
+      .findIndex((l) => l.includes("openpencil") && l.includes("Disabled \u00d7"));
+    const openCol0 =
+      openLineIdx >= 0 ? getLatest().split(/\r?\n/)[openLineIdx].indexOf("openpencil") : -1;
+    const openPos = { row: openLineIdx + 1, col: openCol0 + 1 };
+    assert.ok(openPos.row > 0 && openPos.col > 0, "Expected openpencil row inside MCP modal");
+    io.clear();
+    io.stdin.write(`\x1b[<0;${openPos.col + 2};${openPos.row}M`);
+    await waitFor(() => {
+      const s = getLatest();
+      return s.includes("1/2 connected") && s.includes("Connected \u2713") && s.includes("disconnect space");
+    });
+    assert.deepEqual(toggleCalls[1], { name: "openpencil", enable: true });
+
+    // 5. Clicking outside closes modal cleanly
+    io.clear();
+    io.stdin.write("\x1b[<0;1;1M");
+    await waitFor(() => io.getAll().length > 0 && !getLatest().includes("Search MCP servers"));
+  } finally {
+    inst.unmount();
+  }
+
+  // 6. --mono pure 7-bit ASCII check on MCP ModalPicker + Sidebar MCP rows
+  const monoMcpModal = renderToString(
+    <ModalPicker
+      inline
+      title="MCP Servers"
+      filterPlaceholder="Search MCP servers"
+      activeAccentBar
+      query=""
+      options={[
+        { id: "rea", label: "rea", detail: "Connected [ok]" },
+        { id: "openpencil", label: "openpencil", detail: "Disabled [x]" },
+      ]}
+      selectedIndex={0}
+      footerLeft="1/2 connected"
+      footerRight="disconnect space"
+      terminalWidth={80}
+      terminalHeight={24}
+      dialogTheme={theme}
+      accentColor={theme.hue.blue["400"]}
+      mono
+    />,
+    80,
+    24,
+  );
+  assert.equal(/[^\t\r\n\x20-\x7e]/.test(stripAnsi(monoMcpModal)), false);
+  assert.equal(stripAnsi(monoMcpModal).includes("| rea"), true);
+
+  const monoSidebar = renderToString(
+    <Sidebar
+      width={38}
+      height={24}
+      paneMode="sidebar"
+      sessionTitle="MCP Mono"
+      titleShimmerActive={false}
+      agyMode="auto"
+      modelLabel="Gemini Neon"
+      effortLabel="high"
+      diffMode="unified"
+      transportLabel="acp"
+      contextUsed={0}
+      contextSize={0}
+      usageGroups={[]}
+      usageHistory={[]}
+      mcpServers={serverState}
+      modifiedFiles={[]}
+      conversations={[]}
+      selectedConversationIdx={0}
+      shellEntries={[]}
+      shellInput=""
+      shellFocused={false}
+      shellScrollOffset={0}
+      theme={theme}
+      accentColor={theme.hue.blue["400"]}
+      animations={false}
+      mono
+    />,
+    38,
+    24,
+  );
+  const monoSidebarPlain = stripAnsi(monoSidebar);
+  assert.equal(/[^\t\r\n\x20-\x7e]/.test(monoSidebarPlain), false);
+  assert.equal(monoSidebarPlain.includes("Connected"), true);
+  assert.equal(monoSidebarPlain.includes("Disabled"), true);
+});
+
+test("UI Plan & Build: Tab toggle, assistant mode footer, clickable handoff bar & /plan /build commands", async () => {
+  const cols = 100;
+  const rows = 26;
+  const recordedTurns: Array<{ prompt: string; mode?: string }> = [];
+  const runner = async (prompt: string, opts: any, onEvent: any) => {
+    recordedTurns.push({ prompt, mode: opts.mode });
+    onEvent({
+      type: "text_delta",
+      text: opts.mode === "plan" ? "Step 1: Add auth\nStep 2: Add tests" : "Implemented auth and tests.",
+    });
+    onEvent({ type: "turn_done" });
+  };
+
+  const io = createInteractiveStreams(cols, rows);
+  const inst = render(
+    <App
+      disableAcp
+      disableControlPlane
+      initialSidebar="hide"
+      initialMode="auto"
+      initialModel="gemini-4-neon"
+      initialEffort="high"
+      initialAnimations={false}
+      fallbackStreamRunner={runner}
+    />,
+    {
+      stdout: io.stdout as unknown as NodeJS.WriteStream,
+      stdin: io.stdin as unknown as NodeJS.ReadStream,
+      patchConsole: false,
+      exitOnCtrlC: false,
+      interactive: true,
+    },
+  );
+
+  const getLatest = () => stripAnsi(io.getAll()).split(/\r?\n/).slice(-rows).join("\n");
+  const findPos = (needle: string) => {
+    const lines = getLatest().split(/\r?\n/);
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const tail = lines[i].length > cols ? lines[i].slice(-cols) : lines[i];
+      const idx = tail.indexOf(needle);
+      if (idx >= 0) return { row: i + 1, col: idx + 1 };
+    }
+    return { row: -1, col: -1 };
+  };
+
+  try {
+    // 1. Starts in Build (`auto`), Tab switches to Plan
+    await waitFor(() => getLatest().includes("Build"));
+    io.clear();
+    io.stdin.write("\t");
+    await waitFor(() => getLatest().includes("Plan"));
+
+    // 2. Submit prompt in Plan mode -> assistant response shows `Plan · gemini-4-neon` footer + Plan handoff bar
+    await typeAndEnter(io.stdin, "create auth plan");
+    await waitFor(() => {
+      const s = getLatest();
+      return (
+        s.includes("Step 1: Add auth") &&
+        s.includes("Plan \u00b7 gemini-4-neon") &&
+        s.includes("Plan ready") &&
+        s.includes("[Build & Execute]") &&
+        s.includes("[Dismiss]")
+      );
+    });
+    assert.deepEqual(recordedTurns[0], { prompt: "create auth plan", mode: "plan" });
+
+    // 3. Click `[Build & Execute]` -> switches to Build, hides handoff bar, and executes plan in `auto` (Build) mode
+    const buildBtn = findPos("[Build & Execute]");
+    assert.ok(buildBtn.row > 0, "Expected [Build & Execute] button on handoff bar");
+    io.clear();
+    io.stdin.write(`\x1b[<0;${buildBtn.col + 3};${buildBtn.row}M`);
+    await waitFor(() => {
+      const s = getLatest();
+      return (
+        s.includes("Implemented auth and tests.") &&
+        s.includes("Build \u00b7 gemini-4-neon") &&
+        !s.includes("[Build & Execute]")
+      );
+    });
+    assert.deepEqual(recordedTurns[1], {
+      prompt: "Proceed to implement the plan above.",
+      mode: "auto",
+    });
+
+    // 4. `/plan design api` switches to Plan and runs immediately, then clicking `[Dismiss]` hides the handoff bar
+    await typeAndEnter(io.stdin, "/plan design api");
+    await waitFor(() => getLatest().includes("Plan ready") && getLatest().includes("[Dismiss]"));
+    assert.deepEqual(recordedTurns[2], { prompt: "design api", mode: "plan" });
+    const dismissBtn = findPos("[Dismiss]");
+    assert.ok(dismissBtn.row > 0, "Expected [Dismiss] button on handoff bar");
+    io.clear();
+    io.stdin.write(`\x1b[<0;${dismissBtn.col + 2};${dismissBtn.row}M`);
+    await waitFor(() => io.getAll().length > 0 && !getLatest().includes("[Build & Execute]"));
+
+    // 5. `/mode accept-edits` stays supported, and Tab toggles cleanly to Plan
+    await typeAndEnter(io.stdin, "/mode accept-edits");
+    await waitFor(() => getLatest().includes("accept-edits"));
+    io.clear();
+    io.stdin.write("\t");
+    await waitFor(() => getLatest().includes("Mode switched: Plan"));
+  } finally {
+    inst.unmount();
   }
 });

@@ -28,10 +28,11 @@ export function TitleShimmer({
       return;
     }
     const start = Date.now();
-    // 30 FPS balance untuk Ink (target budget 30 FPS / max 60 FPS)
+    // 30 FPS on POSIX; 15 FPS on win32 to avoid ConPTY full-clear flicker
+    const tickMs = process.platform === "win32" ? 66 : 33;
     const timer = setInterval(() => {
       setElapsedMs(Date.now() - start);
-    }, 33);
+    }, tickMs);
     return () => clearInterval(timer);
   }, [active, animations, mono]);
 

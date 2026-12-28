@@ -2,7 +2,7 @@
 
 OpenCode-style terminal UI for **Antigravity CLI (`agy`)**, built with **Node.js v24**, **Ink v8**, React 19, and TypeScript.
 
-Features Fullscreen Alt-Screen, Mini Split-Footer (native scrollback), Mono pure-ASCII mode, persistent `agy acp --stdio` integration (with automatic 1-time reconnect & `stream-json` fallback), 35 built-in themes + custom JSON themes with live preview, multi-line composer with FIFO queueing, undo/redo, smart bracketed paste, `$EDITOR` compose & persistent history, clickable `[#N copy]` code badges, `Ctrl+F` transcript search, Markdown export, custom `.agyui/commands/*.md` snippets, Git status pill, `/doctor`, `F1` shortcuts modal, and full mouse interactivity.
+Features Fullscreen Alt-Screen, Mini Split-Footer (native scrollback), Mono pure-ASCII mode, persistent `agy acp --stdio` integration (with automatic 1-time reconnect & `stream-json` fallback), 35 built-in themes + custom JSON themes with live preview, OpenCode-style **Plan & Build** workflow (`Tab` toggle, clickable `Plan ready` handoff bar, `/plan`, `/build`), interactive **MCP Servers** modal (`/mcp` or Sidebar click), multi-line composer with FIFO queueing, undo/redo, smart bracketed paste, `$EDITOR` compose & persistent history, clickable `[#N copy]` code badges, `Ctrl+F` transcript search, Markdown export, custom `.agyui/commands/*.md` snippets, Git status pill, `/doctor`, `F1` shortcuts modal, and full Yoga-measured mouse interactivity.
 
 ## Prerequisites
 
@@ -62,6 +62,9 @@ agyui --mono
 # Light mode with a built-in theme
 agyui --theme=tokyonight --light
 
+# Start directly in Build mode (accepts --mode=build|auto|plan|accept-edits)
+agyui --mode=build
+
 # Show agent thinking sequence expanded (hidden by default)
 agyui --show-thinking
 
@@ -96,7 +99,7 @@ npm run preview
 | `Ctrl+B` | Toggle right Sidebar |
 | `Ctrl+]` | Cycle right pane (`info` / `agents` / `shell`) |
 | `Ctrl+T` | Open & focus integrated shell runner |
-| `Tab` | Cycle mode (`auto` / `plan` / `accept-edits`) or accept autocomplete |
+| `Tab` | Toggle Build / Plan mode (or accept autocomplete; `/mode accept-edits` still available) |
 | `PgUp` / `PgDn` | Scroll conversation transcript (or mouse wheel / scrollbar click) |
 | `Esc` | Close modal/dock/search or cancel active turn |
 | `Ctrl+C` | Cancel active turn (press again to quit) |
@@ -105,11 +108,13 @@ npm run preview
 
 - **FIFO Message Queueing**: Keep typing and press `Enter` while AGY is mid-turn to queue follow-up prompts; click the `Queued (N)` chip or press `Alt+Up` to pull the latest queued prompt back into the editor.
 - **Smart Bracketed Paste**: Pasting `<= 3` lines inserts inline; pasting `>= 4` lines collapses into an editable `[Pasted N lines]` chip that expands verbatim when sent. Click any chip (or run `/paste`) to preview it, or `/paste expand` to expand inline.
-- **Full Mouse Coverage (Fullscreen mode)**: Hover and click the Sidebar, ModalPicker (live `/theme` preview), PromptBox footer pills (`mode`, `model`, `effort`, `ctrl+p commands`), `PermissionDock` buttons, `AutocompletePopover` items (including inline slash-command arguments), per-code-block `[#N copy]` badges, expandable diff footers, collapsed thinking chips, the 1-column transcript scrollbar, and the `↓ New messages` jump-to-bottom pill. Shift+click or Right-click a Sidebar `Modified (N)` file to preview its `git diff`. Run `/mouse off` (or `--no-mouse`) anytime for native terminal drag-selection.
+- **Plan & Build Workflow**: Press `Tab` to toggle between **Build** (`auto`) and **Plan** (`plan`) modes, or use `/plan [prompt]` and `/build [instructions]` (and `--mode=build`). After Plan-mode responses, a clickable `Plan ready` handoff bar appears with `[Build & Execute]` and `[Dismiss]` actions.
+- **Interactive MCP Servers Modal**: Run `/mcp` or click the Sidebar `MCP (N)` header/rows to open a searchable modal showing `Connected ✓` / `Disabled ×` status; press `Space`, `Enter`, or click to toggle servers live (`agy mcp enable|disable <name>`) without closing the modal.
+- **Full Mouse Coverage (Fullscreen mode)**: Exact Yoga-measured hover and click across the Sidebar (including clickable MCP header/rows and progress bars), ModalPicker (live `/theme` preview, close button, footer actions), ShortcutsModal & PreviewModal (`e expand inline`), ToastNotification (hover-to-pause & click-to-dismiss), `Plan ready` handoff bar, PromptBox (click-to-position cursor in multi-line input, `tab mode`, `model`, `effort`, `badge`, `ctrl+p commands`), BottomBar pills, FindBar controls, `PermissionDock` buttons, `AutocompletePopover` items (including inline slash-command arguments), per-code-block `[#N copy]` badges, expandable diff footers, collapsed thinking chips/headers, the 1-column transcript scrollbar (click & drag), preflight `[dismiss]`, and the `↓ New messages` jump-to-bottom pill. Shift+click or Right-click a Sidebar `Modified (N)` file to preview its `git diff`. Run `/mouse off` (or `--no-mouse`) anytime for native terminal drag-selection.
 
 ## Slash Commands
 
-`/new`, `/reconnect`, `/model`, `/effort`, `/theme`, `/dark`, `/light`, `/mode`, `/sessions` (`/resume`), `/copy` (`reply` | `code` | `code <N>`), `/find` (`[query]`), `/export` (`[file.md]`), `/edit`, `/paste` (`[expand]`), `/expand` (`all` | `collapse`), `/pane`, `/shell`, `/diff` (`auto` | `split` | `unified`), `/thinking` (`/think`), `/mouse` (`on` | `off`), `/sound`, `/animations`, `/git`, `/doctor`, `/keys`, `/mini`, `/mono`, `/clear`, `/help`, `/exit`.
+`/new`, `/reconnect`, `/plan` (`[prompt]`), `/build` (`[instructions]`), `/mcp`, `/model`, `/effort`, `/theme`, `/dark`, `/light`, `/mode`, `/sessions` (`/resume`), `/copy` (`reply` | `code` | `code <N>`), `/find` (`[query]`), `/export` (`[file.md]`), `/edit`, `/paste` (`[expand]`), `/expand` (`all` | `collapse`), `/pane`, `/shell`, `/diff` (`auto` | `split` | `unified`), `/thinking` (`/think`), `/mouse` (`on` | `off`), `/sound`, `/animations`, `/git`, `/doctor`, `/keys`, `/mini`, `/mono`, `/clear`, `/help`, `/exit`.
 
 ## Configuration, History, Custom Themes & Snippets
 
