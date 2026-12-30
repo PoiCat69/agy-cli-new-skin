@@ -81,16 +81,16 @@ export function PromptBox({
 }: PromptBoxProps) {
   const effectiveWidth =
     containerWidth !== undefined
-      ? Math.max(18, containerWidth)
+      ? Math.max(4, containerWidth)
       : Math.max(
-          18,
+          8,
           Math.min(
             LAYOUT.HOME_PROMPT_MAX_WIDTH,
             terminalWidth - (terminalWidth < 44 ? 2 : 6),
           ),
         );
-  const padX = getPromptHorizontalPadding(terminalWidth);
-  const innerWidth = Math.max(8, effectiveWidth - 1 - padX * 2);
+  const padX = effectiveWidth < 6 ? 0 : getPromptHorizontalPadding(terminalWidth);
+  const innerWidth = Math.max(1, effectiveWidth - 1 - padX * 2);
 
   const cursorGlyph = showCursor ? (mono ? "_" : "\u258f") : "";
   const lines = computePromptLines({

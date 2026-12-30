@@ -2,6 +2,30 @@
 
 All notable changes to **agyui** are documented in this file.
 
+## [0.3.6] - 2026-12-30
+
+### Added
+- **Interactive Top Session Tab Bar (`src/components/SessionTabBar.tsx`, `src/core/mouse.ts`, `src/App.tsx`)**:
+  - 1-row top tab bar featuring `New session`, recent conversation tabs, `+ New session` pill, horizontal mouse-wheel & arrow scrolling, and right-click `/sessions` menu with full SGR 1006 mouse support.
+- **Automatic Fullscreen Right Pane `< 108` cols (`FR-04`, `src/App.tsx`, `src/core/layout.ts`)**:
+  - Automatically promotes the right pane to fullscreen below `PANEL_INLINE_THRESHOLD = 108` columns with clickable `esc`, `Esc`/`Ctrl+B` exit, live resize handling, and automatic `PermissionDock` yield.
+- **FR-09 CLI Flags & Control-Plane Commands (`src/cli.tsx`, `src/core/agy-control.ts`, `src/App.tsx`)**:
+  - Added `--agent`, repeatable `--add-dir`, `--conversation`, `--project`, `--server`/`--no-server`, and `-v`/`--version` flags, plus `/agents`, `/plugins`, `/server`, and expanded `/doctor` commands with ANSI-safe output parsing.
+- **Grapheme Display-Width & Version Single Source of Truth (`src/core/text-width.ts`, `src/core/version.ts`)**:
+  - Grapheme/ZWJ/VS16-aware display-width helpers matching Ink v8 rendering, and centralized `APP_VERSION` derived directly from `package.json`.
+- **Lightweight Unicode LaTeX/Math & Mermaid Rendering (`FR-08`, `src/core/markdown-parser.ts`, `src/components/MarkdownView.tsx`)**:
+  - Zero-dependency rendering for LaTeX math and Mermaid `flowchart`/`graph`/`sequenceDiagram` blocks in transcripts.
+
+### Fixed
+- **Rainbow Antigravity `"A"` Logo Visibility (`src/App.tsx`, `src/cli.tsx`)**:
+  - Restored empty-state `<AgyLogo />` rendering when saved config has `"sidebar": "show"` (and downgraded persisted `"sidebar": "show"` to `"auto"` on `< 108`-column launches).
+- **Signal Forwarding & Runtime `/mini` Cleanup (`bin/agyui.mjs`, `src/cli.tsx`)**:
+  - Forwarded `SIGINT`/`SIGTERM` cleanly with escalation via `spawn` and tracked runtime `/mini` alt-screen transitions for synchronous exit cleanup.
+- **ACP, Bridge, Diff & Stdin Hardening (`src/core/acp-client.ts`, `src/core/agy-bridge.ts`, `src/core/diff-parser.ts`, `src/core/mouse.ts`)**:
+  - Guarded ACP `child.stdin` against `EPIPE`, prevented post-abort emits in `runAgyTurnStream`, switched `buildUnifiedDiffText` to LCS with real `git diff` metadata/deleted-file paths, and decoded split multi-byte UTF-8 stdin chunks with `StringDecoder("utf8")`.
+- **UI, Search, Narrow-Viewport & Markdown Edge Cases (`src/App.tsx`, `src/components/Sidebar.tsx`, `src/components/MarkdownView.tsx`, `src/components/DiffViewer.tsx`, `src/components/Overlays.tsx`)**:
+  - Fixed Home `Ctrl+F`/`/find` freeze, false `↓ New messages` badge when expanding thinking/diffs while idle, fullscreen `ToastNotification` tab-bar overlap, narrow `Sidebar`/ZWJ/VS16 padding, narrow `MarkdownView`/`DiffViewer`/`20x12` App Toast borders, `ModalPicker` narrow chrome wrapping, `MarkdownView` blockquote/heading `Ctrl+F` highlight wrapping, and LaTeX/Mermaid parsing edge cases (inline/unclosed `$$`, closing trailing prose, CommonMark backtick info strings, `\left\{...\right\}`, `--mono` escaped braces, `\$$`/`\\$`).
+
 ## [0.3.5] - 2026-12-28
 
 ### Added

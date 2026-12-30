@@ -1,8 +1,10 @@
 // mouse.ts
 // SGR 1006 terminal mouse reporting parser + exact hit-testing for Sidebar & ModalPicker
 
+import { StringDecoder } from "node:string_decoder";
 import { monoSanitize } from "./frontend-modes.ts";
 import { getDialogTopOffset, getDialogWidth, type DialogSize } from "./layout.ts";
+import { displayWidth, fitDisplayWidth } from "./text-width.ts";
 import type { AgyConversationItem, AgyMcpItem, AgyUsageGroup } from "./agy-control.ts";
 import type { PromptFooterLayout, PromptFooterTarget } from "./composer.ts";
 import type { ActiveRightPane, ModifiedFileStat } from "../components/Sidebar.tsx";
@@ -94,6 +96,7 @@ export function isMouseEscapeChunk(input: string): boolean {
 export type SidebarHoverTarget =
   | { kind: "tab"; pane: ActiveRightPane }
   | { kind: "tab_cycle" }
+  | { kind: "close" }
   | { kind: "title" }
   | { kind: "mode" }
   | { kind: "effort" }
@@ -150,6 +153,30 @@ export interface SidebarLayoutSpec {
   mcpServers: AgyMcpItem[];
   modifiedFiles: ModifiedFileStat[];
   conversations: AgyConversationItem[];
+  selectedConversationIdx?: number;
+  isFullscreen?: boolean;
+}
+
+/**
+ * Compute visible conversation slice for the Sidebar `agentview` pane.
+ * Each conversation renders 2 rows (title + metadata) below a 6-row header + 1-row bottom padding.
+ */
+export function computeAgentViewWindow(
+  selectedIdx: number,
+  total: number,
+  height: number,
+): { start: number; visibleCount: number } {
+  const visibleCount = Math.max(1, Math.floor((height - 7) / 2));
+  if (total <= visibleCount) {
+    return { start: 0, visibleCount };
+  }
+  const safeSel = Math.max(0, Math.min(total - 1, selectedIdx));
+  const half = Math.floor(visibleCount / 2);
+  let start = Math.max(0, safeSel - half);
+  if (start + visibleCount > total) {
+    start = Math.max(0, total - visibleCount);
+  }
+  return { start, visibleCount };
 }
 
 function sampleSparklineValue(values: number[], col: number, width: number): number {
@@ -172,8 +199,9 @@ export function hitTestSidebar(
     return null;
   }
 
-  const innerW = Math.max(12, spec.width - 4);
-  const contentX = localX - 2;
+  const padX = spec.width >= 16 ? 2 : 1;
+  const innerW = Math.max(1, spec.width - padX * 2);
+  const contentX = localX - padX;
 
   // Row 1: Tab bar (`paddingY={1}` occupies row 0)
   if (localY === 1) {
@@ -199,7 +227,18 @@ export function hitTestSidebar(
       }
       cursor = end + gap;
     }
-    if (innerW >= 18 && contentX >= innerW - 2 && contentX < innerW) {
+    if (spec.isFullscreen && innerW >= 24) {
+      if (contentX >= innerW - 3 && contentX < innerW) {
+        return { kind: "close" };
+      }
+      if (contentX >= innerW - 6 && contentX < innerW - 4) {
+        return { kind: "tab_cycle" };
+      }
+    } else if (spec.isFullscreen && innerW >= 18) {
+      if (contentX >= innerW - 3 && contentX < innerW) {
+        return { kind: "close" };
+      }
+    } else if (innerW >= 18 && contentX >= innerW - 2 && contentX < innerW) {
       return { kind: "tab_cycle" };
     }
     return null;
@@ -207,10 +246,15 @@ export function hitTestSidebar(
 
   if (spec.paneMode === "agentview") {
     if (localY >= 6) {
-      const visibleCount = Math.max(4, spec.height - 8);
-      const idx = Math.floor((localY - 6) / 2);
-      if (idx >= 0 && idx < visibleCount && idx < spec.conversations.length) {
-        return { kind: "conversation", index: idx, id: spec.conversations[idx].id };
+      const { start, visibleCount } = computeAgentViewWindow(
+        spec.selectedConversationIdx ?? 0,
+        spec.conversations.length,
+        spec.height,
+      );
+      const rowIdx = Math.floor((localY - 6) / 2);
+      const realIdx = start + rowIdx;
+      if (rowIdx >= 0 && rowIdx < visibleCount && realIdx < spec.conversations.length) {
+        return { kind: "conversation", index: realIdx, id: spec.conversations[realIdx].id };
       }
     }
     return null;
@@ -289,7 +333,7 @@ export function hitTestSidebar(
   }
 
   // Sparkline row
-  const sparkWidth = Math.min(23, Math.max(10, innerW - 2));
+  const sparkWidth = Math.max(1, Math.min(23, innerW >= 12 ? innerW - 2 : innerW));
   if (localY === nextY) {
     if (contentX >= 0 && contentX < sparkWidth) {
       return {
@@ -509,9 +553,10 @@ export interface BottomBarLayout {
 
 function clipBottomBarText(s: string, max: number): string {
   if (max <= 0) return "";
-  if (s.length <= max) return s;
-  if (max <= 3) return s.slice(0, max);
-  return `${s.slice(0, max - 3)}...`;
+  const chars = [...s];
+  if (chars.length <= max) return s;
+  if (max <= 3) return chars.slice(0, max).join("");
+  return `${chars.slice(0, max - 3).join("")}...`;
 }
 
 /**
@@ -540,7 +585,7 @@ export function computeBottomBarLayout(opts: {
     ? `${mono ? "git:" : "\u2387 "}${mono ? monoSanitize(opts.gitBranch) : opts.gitBranch}${(opts.gitDirtyCount ?? 0) > 0 ? ` *${opts.gitDirtyCount}` : ""}`
     : "";
   const cwdRaw = mono ? monoSanitize(opts.cwd) : opts.cwd;
-  const maxLeft = Math.max(0, footerBudget - rightMeta.length - 2);
+  const maxLeft = Math.max(0, footerBudget - [...rightMeta].length - 2);
   const leftRaw = gitPill ? `${gitPill}${sepFull}${cwdRaw}` : cwdRaw;
   const leftText = clipBottomBarText(leftRaw, maxLeft);
   const rightText = clipBottomBarText(rightMeta, footerBudget);
@@ -945,6 +990,7 @@ export function attachStdinInterceptor(
 ): () => void {
   const stream = stdin as { read: (size?: number) => string | Buffer | null };
   const originalRead = stream.read.bind(stdin);
+  const decoder = new StringDecoder("utf8");
   let pending = "";
   let active = true;
 
@@ -956,8 +1002,9 @@ export function attachStdinInterceptor(
       const text = isStr
         ? raw
         : Buffer.isBuffer(raw)
-          ? raw.toString("utf8")
+          ? decoder.write(raw)
           : String(raw);
+      if (!text) continue;
       let passthrough = text;
 
       if (handlers.onMouse) {
@@ -990,6 +1037,7 @@ export function attachStdinInterceptor(
     if (!active) return;
     active = false;
     pending = "";
+    decoder.end();
     if (stream.read === wrappedRead) {
       stream.read = originalRead;
     }
@@ -1005,4 +1053,228 @@ export function attachSgrMouseInterceptor(
   onMouse: (event: MouseEvent) => void,
 ): () => void {
   return attachStdinInterceptor(stdin, { onMouse });
+}
+
+export interface SessionTabItem {
+  id: string;
+  title: string;
+  active: boolean;
+}
+
+export type SessionTabBarTarget =
+  | { kind: "session"; id: string; title: string; index: number }
+  | { kind: "new_session" }
+  | { kind: "scroll_left" }
+  | { kind: "scroll_right" };
+
+export interface SessionTabSpan {
+  kind: SessionTabBarTarget["kind"];
+  id?: string;
+  title?: string;
+  index?: number;
+  label: string;
+  active: boolean;
+  startCol: number;
+  endCol: number;
+}
+
+export interface SessionTabBarLayout {
+  cols: number;
+  padX: number;
+  spans: SessionTabSpan[];
+  canScrollLeft: boolean;
+  canScrollRight: boolean;
+  scrollOffset: number;
+  totalTabs: number;
+}
+
+export function sameSessionTabTarget(
+  a: SessionTabBarTarget | null,
+  b: SessionTabBarTarget | null,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.kind !== b.kind) return false;
+  if (a.kind === "session" && b.kind === "session") {
+    return a.id === b.id && a.index === b.index;
+  }
+  return true;
+}
+
+/**
+ * Compute exact 0-based column layout for the 1-row top SessionTabBar.
+ * Guarantees every span fits strictly within `cols` display cells (`0` overflow).
+ */
+export function computeSessionTabBarLayout(opts: {
+  cols: number;
+  padX: number;
+  tabs: SessionTabItem[];
+  scrollOffset?: number;
+  mono?: boolean;
+}): SessionTabBarLayout {
+  const cols = Math.max(0, Math.floor(opts.cols));
+  const mono = Boolean(opts.mono);
+  const padX = cols < 12 ? 0 : Math.max(0, Math.min(opts.padX, Math.floor(cols / 4)));
+  const tabs = opts.tabs;
+  const maxOffset = Math.max(0, tabs.length - 1);
+  const scrollOffset = Math.max(0, Math.min(maxOffset, Math.floor(opts.scrollOffset ?? 0)));
+  const spans: SessionTabSpan[] = [];
+
+  if (cols <= 0) {
+    return {
+      cols,
+      padX,
+      spans,
+      canScrollLeft: false,
+      canScrollRight: false,
+      scrollOffset,
+      totalTabs: tabs.length,
+    };
+  }
+
+  const rightLimit = cols - padX;
+  const gap = cols >= 80 ? 2 : cols >= 20 ? 1 : 0;
+  const newLabel = cols >= 48 ? " + New session " : cols >= 28 ? " + New " : " + ";
+  const newLabelW = displayWidth(newLabel);
+  const leftLabel = mono ? " < " : " \u2039 ";
+  const rightLabel = mono ? " > " : " \u203a ";
+  const arrowW = 3; // displayWidth of " < " / " ‹ "
+
+  let cursor = padX;
+  let canScrollLeft = false;
+  let canScrollRight = false;
+
+  if (scrollOffset > 0 && cursor + arrowW + gap + newLabelW <= rightLimit) {
+    canScrollLeft = true;
+    spans.push({
+      kind: "scroll_left",
+      label: leftLabel,
+      active: false,
+      startCol: cursor,
+      endCol: cursor + arrowW,
+    });
+    cursor += arrowW + gap;
+  }
+
+  // Fit visible session tabs while reserving room for `+ New session` (and optional `›`)
+  let lastVisibleIdx = scrollOffset - 1;
+  for (let i = scrollOffset; i < tabs.length; i++) {
+    const tab = tabs[i];
+    const hasMoreAfter = i + 1 < tabs.length;
+    const reserveRight = newLabelW + gap + (hasMoreAfter ? arrowW + gap : 0);
+    const available = rightLimit - cursor - reserveRight;
+    if (available < 4) {
+      // If no tab fit yet, relax right-arrow reservation and try squeezing at least 1 tab
+      if (spans.every((s) => s.kind !== "session")) {
+        const relaxedAvail = rightLimit - cursor - newLabelW - gap;
+        if (relaxedAvail >= 6) {
+          const clean = mono ? monoSanitize(tab.title || "Session") : (tab.title || "Session");
+          const maxTitleCols = Math.min(26, Math.max(4, relaxedAvail - 2));
+          const label = ` ${fitDisplayWidth(clean, maxTitleCols, mono ? "~" : "\u2026")} `;
+          const labelW = displayWidth(label);
+          spans.push({
+            kind: "session",
+            id: tab.id,
+            title: tab.title,
+            index: i,
+            label,
+            active: tab.active,
+            startCol: cursor,
+            endCol: cursor + labelW,
+          });
+          cursor += labelW + gap;
+          lastVisibleIdx = i;
+        }
+      }
+      break;
+    }
+
+    const clean = mono ? monoSanitize(tab.title || "Session") : (tab.title || "Session");
+    const maxTitleCols = Math.min(26, Math.max(4, available - 2));
+    const label = ` ${fitDisplayWidth(clean, maxTitleCols, mono ? "~" : "\u2026")} `;
+    const labelW = displayWidth(label);
+
+    if (labelW > available && spans.some((s) => s.kind === "session")) {
+      break;
+    }
+    if (cursor + labelW + gap + newLabelW > rightLimit) {
+      break;
+    }
+
+    spans.push({
+      kind: "session",
+      id: tab.id,
+      title: tab.title,
+      index: i,
+      label,
+      active: tab.active,
+      startCol: cursor,
+      endCol: cursor + labelW,
+    });
+    cursor += labelW + gap;
+    lastVisibleIdx = i;
+  }
+
+  // Place `+ New session` inline right after the visible tabs
+  if (cursor + newLabelW <= rightLimit) {
+    spans.push({
+      kind: "new_session",
+      label: newLabel,
+      active: false,
+      startCol: cursor,
+      endCol: cursor + newLabelW,
+    });
+    cursor += newLabelW;
+  } else if (newLabelW <= cols) {
+    const start = Math.max(0, cols - newLabelW);
+    spans.push({
+      kind: "new_session",
+      label: newLabel,
+      active: false,
+      startCol: start,
+      endCol: start + newLabelW,
+    });
+    cursor = start + newLabelW;
+  }
+
+  if (lastVisibleIdx + 1 < tabs.length) {
+    const arrowStart = cursor + (cursor > 0 && gap > 0 ? gap : 0);
+    if (arrowStart + arrowW <= cols) {
+      canScrollRight = true;
+      spans.push({
+        kind: "scroll_right",
+        label: rightLabel,
+        active: false,
+        startCol: arrowStart,
+        endCol: arrowStart + arrowW,
+      });
+    }
+  }
+
+  return {
+    cols,
+    padX,
+    spans,
+    canScrollLeft,
+    canScrollRight,
+    scrollOffset,
+    totalTabs: tabs.length,
+  };
+}
+
+/** Exact 0-based column hit-test for the top SessionTabBar. */
+export function hitTestSessionTabBar(
+  col0: number,
+  layout: SessionTabBarLayout,
+): SessionTabBarTarget | null {
+  for (const span of layout.spans) {
+    if (col0 >= span.startCol && col0 < span.endCol) {
+      if (span.kind === "session" && span.id !== undefined && span.index !== undefined) {
+        return { kind: "session", id: span.id, title: span.title ?? "", index: span.index };
+      }
+      if (span.kind === "new_session") return { kind: "new_session" };
+      if (span.kind === "scroll_left") return { kind: "scroll_left" };
+      if (span.kind === "scroll_right") return { kind: "scroll_right" };
+    }
+  }
+  return null;
 }

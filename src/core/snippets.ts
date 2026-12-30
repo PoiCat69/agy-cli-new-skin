@@ -22,7 +22,12 @@ export function getProjectCommandsDir(cwd = process.cwd()): string {
 }
 
 function sanitizeCommandName(fileName: string): string | null {
-  const stem = path.basename(fileName, ".md").trim().toLowerCase().replace(/\s+/g, "-");
+  const stem = path
+    .basename(fileName)
+    .replace(/\.md$/i, "")
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, "-");
   if (!stem) return null;
   return `/${stem}`;
 }

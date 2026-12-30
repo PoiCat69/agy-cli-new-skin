@@ -1,20 +1,28 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { Readable } from "node:stream";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
 import {
   buildAgyPrintStreamArgs,
   formatAgyModeLabel,
   parseAgyModeInput,
   parseAgyNdjsonLine,
   reconcileModelAndEffort,
+  runAgyTurnStream,
   splitModelIdAndEffort,
   stripModelEffortLabel,
   togglePlanBuildMode,
+  type AgyUiEvent,
 } from "../src/core/agy-bridge.ts";
-import { monoSanitize } from "../src/core/frontend-modes.ts";
+import { formatMiniHeader, monoSanitize } from "../src/core/frontend-modes.ts";
+import { hexToRgb } from "../src/core/color-engine.ts";
 import {
+  ICONS,
+  ICONS_MONO,
   SPINNER_PRESETS,
   hasAstralGlyphs,
   resolveSafeSpinnerAnimation,
@@ -30,14 +38,19 @@ import {
   formatElapsedDuration,
   formatRelativeToolPath,
   normalizeBaseModels,
+  parseAgyAgentsOutput,
   parseAgyConversationsOutput,
   parseAgyMcpOutput,
   parseAgyModelsOutput,
+  parseAgyPluginsOutput,
+  parseAgyServerStatusOutput,
   parseAgyUsageJson,
   renderBrailleSparkline,
   renderQuotaBarParts,
   scanWorkspaceFiles,
 } from "../src/core/agy-control.ts";
+import { APP_VERSION } from "../src/core/version.ts";
+import { displayWidth } from "../src/core/text-width.ts";
 import {
   applyAutocompleteItem,
   computeAutocomplete,
@@ -62,6 +75,7 @@ import {
   moveCursorVertical,
   moveWordLeft,
   moveWordRight,
+  openInExternalEditor,
   parseCommandString,
   processPastedText,
   pushUndoSnapshot,
@@ -98,9 +112,12 @@ import {
   parseInlineMarkdown,
 } from "../src/core/markdown-parser.ts";
 import {
+  attachStdinInterceptor,
+  computeAgentViewWindow,
   computeBottomBarLayout,
   computeFindBarLayout,
   computePlanBarLayout,
+  computeSessionTabBarLayout,
   extractF1KeyEvents,
   hitTestAutocomplete,
   hitTestBottomBar,
@@ -109,11 +126,14 @@ import {
   hitTestPermissionDock,
   hitTestPlanBar,
   hitTestPromptFooter,
+  hitTestSessionTabBar,
   hitTestTranscriptScrollbar,
 } from "../src/core/mouse.ts";
 import {
   formatGridTable,
   parseMarkdown,
+  renderMermaidDiagram,
+  renderUnicodeMath,
   tokenizeCodeLine,
 } from "../src/core/markdown-parser.ts";
 import {
@@ -1836,4 +1856,1072 @@ test("plan/build: mode label, Tab toggle, parseAgyModeInput & plan handoff bar h
   assert.equal(narrowMono.buildLabel, "[Build]");
   assert.equal(/[^\x20-\x7e]/.test(narrowMono.prefixText + narrowMono.buildLabel + narrowMono.dismissLabel), false);
   assert.equal(hitTestPlanBar(narrowMono.buildSpan.start, narrowMono), "build");
+});
+
+test("bugfix: formatRelativeToolPath decodes %20 file:/// URIs & preserves sibling directories", () => {
+  assert.equal(
+    formatRelativeToolPath(
+      "Edit file:///C:/Users/dev/agy%20cli%20new%20skin/src/App.tsx",
+      "C:\\Users\\dev\\agy cli new skin",
+    ),
+    "Edit src/App.tsx",
+  );
+  // Sibling directory sharing the same prefix must NEVER be corrupted to `.-other/...`
+  assert.equal(
+    formatRelativeToolPath("Read /tmp/app-other/file.ts", "/tmp/app"),
+    "Read /tmp/app-other/file.ts",
+  );
+  assert.equal(
+    formatRelativeToolPath("Read C:\\proj-2\\index.ts", "C:\\proj"),
+    "Read C:\\proj-2\\index.ts",
+  );
+  assert.equal(
+    formatRelativeToolPath("Read C:\\proj\\index.ts", "C:\\proj"),
+    "Read index.ts",
+  );
+});
+
+test("bugfix: parseUnifiedDiff preserves --- / +++ lines inside hunks without corrupting path", () => {
+  const diff = [
+    "--- a/src/doc.md",
+    "+++ b/src/doc.md",
+    "@@ -1,4 +1,4 @@",
+    " title: test",
+    "--- removed sql comment",
+    "----",
+    "+++ added plus line",
+    " end",
+  ].join("\n");
+  const parsed = parseUnifiedDiff(diff);
+  assert.equal(parsed.path, "src/doc.md");
+  assert.equal(parsed.deletions, 2);
+  assert.equal(parsed.additions, 1);
+  assert.equal(parsed.lines.some((l) => l.kind === "remove" && l.text === "-- removed sql comment"), true);
+  assert.equal(parsed.lines.some((l) => l.kind === "remove" && l.text === "---"), true);
+  assert.equal(parsed.lines.some((l) => l.kind === "add" && l.text === "++ added plus line"), true);
+
+  // Sloppy LLM hunk header with undercounted lines still preserves `--- foo` inside the hunk
+  const sloppy = [
+    "--- a/query.sql",
+    "+++ b/query.sql",
+    "@@ -1,1 +1,1 @@",
+    " SELECT 1;",
+    "--- old comment",
+    "+-- new comment",
+  ].join("\n");
+  const parsedSloppy = parseUnifiedDiff(sloppy);
+  assert.equal(parsedSloppy.path, "query.sql");
+  assert.equal(parsedSloppy.deletions, 1);
+  assert.equal(parsedSloppy.additions, 1);
+});
+
+test("bugfix & FR-08: mono table expansion width, nested fences, space-paren function, Unicode math & Mermaid", () => {
+  // 1. Mono grid table with expanding non-ASCII chars (`—` -> `--`, `…` -> `...`, `→` -> `->`, `✓` -> `OK`)
+  const monoTable = formatGridTable(
+    ["Feature", "Status"],
+    [["A \u2192 B \u2014 done\u2026", "\u2713"]],
+    28,
+    true,
+  );
+  const firstWidth = [...monoTable[0]].length;
+  for (const line of monoTable) {
+    assert.equal([...line].length <= 28, true, `Mono table overflow: ${line}`);
+    assert.equal([...line].length, firstWidth, `Misaligned mono table row: ${line}`);
+    assert.equal(/[^\x20-\x7e]/.test(line), false);
+  }
+
+  // 2. Variable-length 4-backtick outer fence preserves inner triple-backticks & c# lang
+  const nestedMd = [
+    "````markdown",
+    "```c#",
+    "Console.WriteLine();",
+    "```",
+    "````",
+  ].join("\n");
+  const nestedBlocks = parseMarkdown(nestedMd);
+  assert.equal(nestedBlocks.length, 1);
+  assert.equal(nestedBlocks[0].type, "code");
+  assert.equal(nestedBlocks[0].type === "code" && nestedBlocks[0].lines.includes("```c#"), true);
+
+  // 3. Space before `(` still tokenizes as function
+  const fnTokens = tokenizeCodeLine("foo (bar)", "ts");
+  assert.equal(fnTokens.some((t) => t.kind === "function" && t.text === "foo"), true);
+
+  // 4. Unicode LaTeX math (block + inline) & strict currency/env-var non-matching
+  assert.equal(renderUnicodeMath("\\frac{\\alpha + \\beta}{2} \\le \\sqrt{x^2 + 1}", false), "(\u03b1 + \u03b2)/(2) \u2264 \u221a(x\u00b2 + 1)");
+  const monoMath = renderUnicodeMath("\\frac{\\alpha + \\beta}{2} \\le \\sqrt{x^2}", true);
+  assert.equal(/[^\x20-\x7e]/.test(monoMath), false);
+  assert.equal(monoMath.includes("(alpha + beta)/(2)"), true);
+
+  const mathBlocks = parseMarkdown("$$\n\\sum_{i=1}^{n} i^2\n$$\n\nInline $\\alpha + \\beta = 1$ end.");
+  assert.equal(mathBlocks.some((b) => b.type === "math"), true);
+  const inlineSegs = parseInlineMarkdown("Value $\\alpha + \\beta = 1$, cost $5 and $10, $5+$10, $FOO=$BAR, $HOME");
+  const mathSegs = inlineSegs.filter((s) => s.kind === "math");
+  assert.equal(mathSegs.length, 1);
+  assert.equal(mathSegs[0].kind === "math" && mathSegs[0].text, "\\alpha + \\beta = 1");
+
+  // 5. Mermaid flowchart (including chained edges) & sequenceDiagram + unrecognized fallback
+  const flowLines = renderMermaidDiagram(
+    ["flowchart LR", "A[Start] --> B[Build] -->|ok| C[Ship]"],
+    60,
+    false,
+  );
+  assert.ok(flowLines && flowLines.length === 2);
+  assert.equal(flowLines![0].includes("[Start]") && flowLines![0].includes("[Build]"), true);
+  assert.equal(flowLines![1].includes("(ok)") && flowLines![1].includes("[Ship]"), true);
+
+  const flowMono = renderMermaidDiagram(["graph TD", "A --> B"], 40, true);
+  assert.ok(flowMono && flowMono.length === 1);
+  assert.equal(/[^\x20-\x7e]/.test(flowMono![0]), false);
+
+  const seqLines = renderMermaidDiagram(["sequenceDiagram", "Client->>Server: request"], 50, false);
+  assert.ok(seqLines && seqLines[0].includes("Client") && seqLines[0].includes("Server: request"));
+  assert.equal(renderMermaidDiagram(["pie", '"A" : 50'], 40, false), null);
+});
+
+test("bugfix: mono cursor mapping with expanded Unicode, pre-aborted runAgyTurnStream, corrupt custom v2 theme & FR-07 ICONS_MONO", async () => {
+  // 1. Visual-to-original cursor mapping when monoSanitize expands `→` (1 cp) to `->` (2 visual chars)
+  assert.equal(
+    resolveCursorPosAtVisualPos({
+      value: "\u2192ab",
+      cursorPos: 3,
+      innerWidth: 20,
+      cursorGlyph: "_",
+      mono: true,
+      rowIndex: 0,
+      colIndex: 2, // visual "->ab_" -> col 2 is 'a' -> orig index 1
+    }),
+    1,
+  );
+  assert.equal(
+    resolveCursorPosAtVisualPos({
+      value: "\u2192ab",
+      cursorPos: 3,
+      innerWidth: 20,
+      cursorGlyph: "_",
+      mono: true,
+      rowIndex: 0,
+      colIndex: 3, // col 3 is 'b' -> orig index 2
+    }),
+    2,
+  );
+
+  // 2. Pre-aborted AbortSignal exits cleanly without spawning `agy`
+  const ac = new AbortController();
+  ac.abort();
+  const evs: AgyUiEvent[] = [];
+  await runAgyTurnStream("hello", {}, (e) => evs.push(e), ac.signal);
+  assert.equal(evs.some((e) => e.type === "error"), true);
+  assert.equal(evs.some((e) => e.type === "turn_done"), true);
+
+  // 3. Corrupt v2 custom theme with circular $ref never throws in resolveNamedTheme
+  const safeTheme = resolveNamedTheme("broken-custom", "dark", "root", {
+    "broken-custom": {
+      text: { base: "$text.muted", muted: "$text.base" },
+    },
+  });
+  assert.equal(typeof safeTheme.background.base, "string");
+
+  // 4. FR-07 ICONS + ICONS_MONO complete parity & pure 7-bit ASCII
+  assert.equal(ICONS.warning, "!");
+  assert.equal(ICONS.question, "?");
+  for (const key of Object.keys(ICONS) as Array<keyof typeof ICONS>) {
+    assert.ok(ICONS_MONO[key].length > 0, `Missing ICONS_MONO entry for ${key}`);
+    assert.equal(/[^\x20-\x7e]/.test(ICONS_MONO[key]), false, `Non-ASCII in ICONS_MONO.${key}`);
+  }
+
+  // 5. Doctor v-prefix dedup & Markdown export dynamic fence for diffs containing triple backticks
+  const doc = formatDoctorReport({
+    appVersion: "0.3.5",
+    agyAvailable: true,
+    agyVersion: "v1.6.4",
+    transportLabel: "acp",
+    acpLatencyMs: 12,
+    mcpEnabledCount: 1,
+    mcpTotalCount: 2,
+    terminalCols: 100,
+    terminalRows: 30,
+    mouseEnabled: true,
+    mono: false,
+    snippetCount: 0,
+  });
+  assert.equal(doc.includes("(v1.6.4)"), true);
+  assert.equal(doc.includes("(vv1.6.4)"), false);
+
+  const md = formatSessionMarkdown({
+    title: "Fence test",
+    cwd: "/repo",
+    model: "gemini-4-neon",
+    mode: "auto",
+    messages: [{ id: "1", role: "diff", path: "README.md", text: "+```ts\n+const x = 1;\n+```" }],
+  });
+  assert.equal(md.includes("````diff"), true);
+});
+
+test("bugfix: Sidebar agentview windowing & scrolled hitTestSidebar + narrow sidebar bounds", () => {
+  const conversations = Array.from({ length: 18 }, (_, i) => ({
+    id: `conv-${i}`,
+    size: "12 KB",
+    modified: "2026-12-28 10:00",
+    status: "idle",
+    title: `Session #${i}`,
+  }));
+  const win = computeAgentViewWindow(14, conversations.length, 20);
+  assert.equal(win.visibleCount, 6); // floor((20 - 7) / 2) = 6
+  assert.equal(win.start + win.visibleCount <= conversations.length, true);
+  assert.equal(14 >= win.start && 14 < win.start + win.visibleCount, true);
+
+  const hit = hitTestSidebar(4, 6, {
+    width: 42,
+    height: 20,
+    paneMode: "agentview",
+    agyMode: "Build",
+    effortLabel: "high",
+    diffMode: "unified",
+    hasContext: false,
+    usageGroups: [],
+    usageHistory: [0.5],
+    mcpServers: [],
+    modifiedFiles: [],
+    conversations,
+    selectedConversationIdx: 14,
+  });
+  assert.deepEqual(hit, {
+    kind: "conversation",
+    index: win.start,
+    id: `conv-${win.start}`,
+  });
+
+  // Narrow sidebar (width=10) does not crash or exceed bounds
+  const narrowHit = hitTestSidebar(2, 1, {
+    width: 10,
+    height: 16,
+    paneMode: "sidebar",
+    agyMode: "Build",
+    effortLabel: "",
+    diffMode: "unified",
+    hasContext: false,
+    usageGroups: [],
+    usageHistory: [0.5],
+    mcpServers: [],
+    modifiedFiles: [],
+    conversations: [],
+  });
+  assert.deepEqual(narrowHit, { kind: "tab", pane: "sidebar" });
+});
+
+test("bugfix: openInExternalEditor executes .cmd batch shims cleanly on Windows (with spaces in path)", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agyui editor test "));
+  try {
+    if (process.platform === "win32") {
+      const shimPath = path.join(tmpDir, "fake-editor.cmd");
+      fs.writeFileSync(
+        shimPath,
+        "@echo off\r\n> \"%~1\" echo EDITED_VIA_CMD\r\n",
+        "utf8",
+      );
+      const res = openInExternalEditor("initial text", {
+        stdout: { isTTY: false },
+        stdin: {} as NodeJS.ReadStream,
+        editorSpec: { command: shimPath, args: [], display: shimPath },
+      });
+      assert.equal(res.ok, true, `Expected .cmd editor to succeed, got error: ${res.error}`);
+      assert.equal(res.changed, true);
+      assert.equal(res.text.trim(), "EDITED_VIA_CMD");
+    } else {
+      const shimPath = path.join(tmpDir, "fake-editor.sh");
+      fs.writeFileSync(shimPath, '#!/bin/sh\necho "EDITED_VIA_SH" > "$1"\n', { mode: 0o755 });
+      const res = openInExternalEditor("initial text", {
+        stdout: { isTTY: false },
+        stdin: {} as NodeJS.ReadStream,
+        editorSpec: { command: shimPath, args: [], display: shimPath },
+      });
+      assert.equal(res.ok, true, `Expected .sh editor to succeed, got error: ${res.error}`);
+      assert.equal(res.changed, true);
+      assert.equal(res.text.trim(), "EDITED_VIA_SH");
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("bugfix (round 2): markdown math/fence/Mermaid edge cases & grid table tab normalization", () => {
+  // 1. Closing `$$` at end of formula line terminates math block instead of swallowing following text
+  const closedMath = parseMarkdown("$$\na + b = c$$\n\nAfter paragraph");
+  assert.equal(closedMath.length, 2);
+  assert.deepEqual(closedMath[0], { type: "math", lines: ["a + b = c"] });
+  assert.deepEqual(closedMath[1], { type: "paragraph", text: "After paragraph" });
+
+  // 2. Inline triple backticks at start of line must NOT open an unclosed fenced code block (CommonMark §4.5)
+  const inlineCodePara = parseMarkdown("```foo``` is inline\n\nNext para");
+  assert.equal(inlineCodePara.length, 2);
+  assert.equal(inlineCodePara[0].type, "paragraph");
+  assert.equal(inlineCodePara[1].type, "paragraph");
+
+  // 3. Currency followed by math in parentheses must not match across currency `$`
+  const curMath = parseInlineMarkdown("Cost $10+foo ($\\alpha = 1$)");
+  assert.equal(curMath.filter((s) => s.kind === "math").length, 1);
+  assert.equal(curMath.find((s) => s.kind === "math")?.text, "\\alpha = 1");
+
+  // 4. Escaped `\$` inside inline math & inline `$$...$$`
+  const escDollar = parseInlineMarkdown("Price $a + \\$5 = b$ and inline $$\\pi + 1$$");
+  const mathParts = escDollar.filter((s) => s.kind === "math");
+  assert.equal(mathParts.length, 2);
+  assert.equal(mathParts[0].text, "a + \\$5 = b");
+  assert.equal(renderUnicodeMath(mathParts[0].text, false), "a + $5 = b");
+  assert.equal(renderUnicodeMath(mathParts[1].text, false), "\u03c0 + 1");
+
+  // 5. Nested fractions in --mono, protected \text{my_var}, snake_case boundary & cube root
+  assert.equal(renderUnicodeMath("\\frac{\\frac{a}{b}}{c}", true), "((a)/(b))/(c)");
+  assert.equal(renderUnicodeMath("\\text{my_var} + total_sum = x_1", false), "my_var + total_sum = x\u2081");
+  assert.equal(renderUnicodeMath("\\sqrt[3]{x} + \\log(n) \\in \\mathbb{R}", false), "\u221b(x) + log(n) \u2208 \u211d");
+
+  // 6. Mermaid stadium/double-circle/trailing `;`, inline `-- label -->`, quoted `--`, & sequenceDiagram `+`/`-` + aliases
+  const mShapes = renderMermaidDiagram(["flowchart LR", "A([Start]) --> B((Done));"], 60, false);
+  assert.deepEqual(mShapes, ["[Start] \u2500\u25b8 [Done]"]);
+  const mInline = renderMermaidDiagram(["flowchart LR", "A -- yes --> B"], 60, false);
+  assert.deepEqual(mInline, ["[A] \u2500\u25b8 (yes) \u2500\u25b8 [B]"]);
+  const mQuoted = renderMermaidDiagram(["flowchart LR", 'A["foo -- bar"] --> B'], 60, false);
+  assert.deepEqual(mQuoted, ["[foo -- bar] \u2500\u25b8 [B]"]);
+  const mSeq = renderMermaidDiagram(
+    ["sequenceDiagram", "participant A as Alice", "A->>+Bob: Ping", "Bob-->>-A: Pong", "api-gw-->>-auth-svc: OK", "Note right of A: done"],
+    60,
+    false,
+  );
+  assert.deepEqual(mSeq, [
+    "Alice \u2500\u25b8 Bob: Ping",
+    "Bob \u2504\u25b8 Alice: Pong",
+    "api-gw \u2504\u25b8 auth-svc: OK",
+    "  (Note Alice: done)",
+  ]);
+
+  // 7. Grid table normalizes tabs so visual width never overflows
+  const tabTable = formatGridTable(["Col"], [["a\tb\tc"]], 20, false);
+  for (const row of tabTable) {
+    assert.equal(row.includes("\t"), false);
+    assert.equal([...row].length <= 20, true);
+  }
+});
+
+test("bugfix (round 2): git diff headers & deleted files, LCS buildUnifiedDiffText, split UTF-8 stdin, mono mini header, uppercase .MD snippets, ACP stdin EPIPE safety & prompt tabs", async () => {
+  // 1. Real git diff metadata skipped & deleted file path preserved
+  const newDiff = parseUnifiedDiff(
+    "diff --git a/a.ts b/a.ts\nnew file mode 100644\nindex 000..111\n--- /dev/null\n+++ b/a.ts\n@@ -0,0 +1,1 @@\n+hi",
+  );
+  assert.equal(newDiff.path, "a.ts");
+  assert.equal(newDiff.lines.some((l) => l.text.includes("new file mode")), false);
+
+  const delDiff = parseUnifiedDiff(
+    "diff --git a/old.ts b/old.ts\ndeleted file mode 100644\n--- a/old.ts\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-bye",
+  );
+  assert.equal(delDiff.path, "old.ts");
+  assert.equal(delDiff.deletions, 1);
+  assert.equal(delDiff.lines.some((l) => l.text.includes("deleted file mode")), false);
+
+  // 2. LCS buildUnifiedDiffText: inserting 1 line at top yields +1 -0 (not +5 -4)
+  const lcsDiff = parseUnifiedDiff(buildUnifiedDiffText("f.ts", "a\nb\nc\nd", "NEW\na\nb\nc\nd"));
+  assert.equal(lcsDiff.additions, 1);
+  assert.equal(lcsDiff.deletions, 0);
+
+  // 3. attachStdinInterceptor preserves multi-byte UTF-8 split across Buffer reads (no U+FFFD)
+  const chunks = [Buffer.from([0xe2, 0x80]), Buffer.from([0x94])]; // U+2014 `—`
+  let idx = 0;
+  const fakeStdin = new Readable({ read() {} });
+  (fakeStdin as unknown as { read: () => Buffer | null }).read = () => (idx < chunks.length ? chunks[idx++] : null);
+  const detach = attachStdinInterceptor(fakeStdin, { onMouse: () => {} });
+  const out = fakeStdin.read();
+  detach();
+  assert.equal(out?.toString("utf8"), "\u2014");
+
+  // 4. formatMiniHeader in --mono sanitizes non-ASCII workspace paths to pure 7-bit ASCII
+  const monoHdr = formatMiniHeader({ width: 60, detail: "/Users/Jos\u00e9/proj", mono: true });
+  assert.equal(/[^\x20-\x7e]/.test(monoHdr.label + monoHdr.metadata), false);
+
+  // 5. Case-insensitive `File:///` + parenthesized URI + home path boundary
+  assert.equal(
+    formatRelativeToolPath("See (File:///C:/repo/src/a.ts)", "C:\\repo"),
+    "See (src/a.ts)",
+  );
+
+  // 6. Uppercase `.MD` custom snippet strips extension cleanly & hexToRgb safe on invalid input
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agyui-snip-"));
+  try {
+    const cmdDir = path.join(tmpDir, ".agyui", "commands");
+    fs.mkdirSync(cmdDir, { recursive: true });
+    fs.writeFileSync(path.join(cmdDir, "REVIEW.MD"), "# Code review\nReview $ARGUMENTS", "utf8");
+    const snips = loadCustomSnippets({ cwd: tmpDir, configDir: path.join(tmpDir, "cfg") });
+    assert.equal(snips.length, 1);
+    assert.equal(snips[0].name, "/review");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+  assert.deepEqual(hexToRgb(undefined as unknown as string), { r: 0, g: 0, b: 0 });
+
+  // 7. computePromptLines expands tabs & maps visual clicks accurately across tabs
+  const tabPrompt = computePromptLines({ value: "\tab", cursorPos: 3, innerWidth: 10, cursorGlyph: "_" });
+  assert.equal(tabPrompt.rows[0].includes("\t"), false);
+  assert.equal(tabPrompt.rows[0].startsWith("  ab_"), true);
+  assert.equal(
+    resolveCursorPosAtVisualPos({
+      value: "\tab",
+      cursorPos: 3,
+      innerWidth: 10,
+      cursorGlyph: "_",
+      rowIndex: 0,
+      colIndex: 2, // col 2 is 'a' -> orig index 1
+    }),
+    1,
+  );
+
+  // 8. ACP child exiting immediately while writing does NOT throw uncaught EPIPE on child.stdin
+  const dyingClient = new AgyAcpClient({
+    command: process.execPath,
+    args: ["-e", "process.exit(0)"],
+    rpcTimeoutMs: 1500,
+  });
+  await assert.rejects(() => dyingClient.initialize(), /ACP/);
+  dyingClient.close();
+});
+
+test("bugfix (round 3): inline $$...$$ paragraph swallow, $$a$$ + $$b$$, paragraph lookahead, escaped \\\\$$ & renderUnicodeMath tab normalization", () => {
+  // 1. Inline $$...$$ at start of line must NOT swallow following text or subsequent paragraphs
+  const inlineStart = parseMarkdown("$$E = mc^2$$ is Einstein's formula.\n\nNext paragraph.");
+  assert.equal(inlineStart.length, 2);
+  assert.deepEqual(inlineStart[0], { type: "paragraph", text: "$$E = mc^2$$ is Einstein's formula." });
+  assert.deepEqual(inlineStart[1], { type: "paragraph", text: "Next paragraph." });
+  const inlineStartSegs = parseInlineMarkdown(inlineStart[0].text);
+  assert.deepEqual(inlineStartSegs, [
+    { kind: "math", text: "E = mc^2" },
+    { kind: "text", text: " is Einstein's formula." },
+  ]);
+
+  // 2. Multiple inline $$...$$ on one line must NOT collapse into one broken math block
+  const multiInline = parseMarkdown("$$a$$ + $$b$$");
+  assert.equal(multiInline.length, 1);
+  assert.deepEqual(multiInline[0], { type: "paragraph", text: "$$a$$ + $$b$$" });
+  assert.deepEqual(parseInlineMarkdown(multiInline[0].text), [
+    { kind: "math", text: "a" },
+    { kind: "text", text: " + " },
+    { kind: "math", text: "b" },
+  ]);
+
+  // 3. Paragraph lookahead must NOT falsely break when next line starts with inline $$...$$
+  const continuedPara = parseMarkdown("Intro line\n$$E = mc^2$$ is Einstein's formula.\n\nNext.");
+  assert.equal(continuedPara.length, 2);
+  assert.deepEqual(continuedPara[0], {
+    type: "paragraph",
+    text: "Intro line\n$$E = mc^2$$ is Einstein's formula.",
+  });
+  assert.deepEqual(continuedPara[1], { type: "paragraph", text: "Next." });
+
+  // 4. Standalone single-line display $$...$$ DOES break paragraph cleanly
+  const standaloneDisplay = parseMarkdown("Intro line\n$$E = mc^2$$\nAfter.");
+  assert.equal(standaloneDisplay.length, 3);
+  assert.deepEqual(standaloneDisplay[0], { type: "paragraph", text: "Intro line" });
+  assert.deepEqual(standaloneDisplay[1], { type: "math", lines: ["E = mc^2"] });
+  assert.deepEqual(standaloneDisplay[2], { type: "paragraph", text: "After." });
+
+  // 5. Unclosed `$$ ...` prose without a closing fence later must NOT swallow the rest of the doc
+  const unclosedProse = parseMarkdown("$$ is the shell PID.\n\nNext paragraph.");
+  assert.equal(unclosedProse.length, 2);
+  assert.deepEqual(unclosedProse[0], { type: "paragraph", text: "$$ is the shell PID." });
+  assert.deepEqual(unclosedProse[1], { type: "paragraph", text: "Next paragraph." });
+
+  // 6. Multi-line display math with content on opening line & LaTeX `\\` right before closing `$$`
+  const openWithBody = parseMarkdown("$$ \\int_0^1\nx dx $$\n\nAfter");
+  assert.equal(openWithBody.length, 2);
+  assert.deepEqual(openWithBody[0], { type: "math", lines: ["\\int_0^1", "x dx"] });
+  assert.deepEqual(openWithBody[1], { type: "paragraph", text: "After" });
+
+  const latexNewlineClose = parseMarkdown("$$\na + b \\\\$$\n\nAfter");
+  assert.equal(latexNewlineClose.length, 2);
+  assert.deepEqual(latexNewlineClose[0], { type: "math", lines: ["a + b \\\\"] });
+  assert.deepEqual(latexNewlineClose[1], { type: "paragraph", text: "After" });
+
+  // 7. renderUnicodeMath normalizes tabs in both Unicode & mono modes (including inside \text{})
+  assert.equal(renderUnicodeMath("a\t+\tb", false), "a + b");
+  assert.equal(renderUnicodeMath("a\t+\tb", true), "a + b");
+  assert.equal(renderUnicodeMath("\\text{x\ty} + z", false), "x y + z");
+  assert.equal(renderUnicodeMath("\\text{x\ty} + z", true), "x y + z");
+});
+
+test("FR-09 control-plane parsers (agents, plugins, server status), doctor extensions, version dedup & ultra-narrow sidebar hitTest", () => {
+  // 1. Version single source of truth matches package.json
+  const pkg = JSON.parse(fs.readFileSync(path.resolve("package.json"), "utf8")) as { version: string };
+  assert.equal(APP_VERSION, pkg.version);
+
+  // 2. parseAgyAgentsOutput: JSON, bullet, TSV, tabular, empty, corrupt
+  assert.deepEqual(parseAgyAgentsOutput(""), []);
+  assert.deepEqual(parseAgyAgentsOutput("No agents available\n"), []);
+  assert.deepEqual(parseAgyAgentsOutput("{bad json"), []);
+  assert.deepEqual(
+    parseAgyAgentsOutput(
+      JSON.stringify([
+        { name: "coder", description: "Writes code", source: "workspace" },
+        { name: "reviewer", description: "Reviews PRs" },
+      ]),
+    ),
+    [
+      { name: "coder", description: "Writes code", source: "workspace" },
+      { name: "reviewer", description: "Reviews PRs", source: undefined },
+    ],
+  );
+  assert.deepEqual(
+    parseAgyAgentsOutput(
+      "Available agents:\n- coder (local): Full-stack engineer\n- code-reviewer - Reviews PRs\n",
+    ),
+    [
+      { name: "coder", description: "Full-stack engineer", source: "local" },
+      { name: "code-reviewer", description: "Reviews PRs", source: undefined },
+    ],
+  );
+  assert.deepEqual(
+    parseAgyAgentsOutput("NAME   SOURCE   DESCRIPTION\nplanner   user   Plans changes\n"),
+    [{ name: "planner", description: "Plans changes", source: "user" }],
+  );
+
+  // 3. parseAgyPluginsOutput: real agy.exe v1.6.4 JSON & bullet text output
+  assert.deepEqual(parseAgyPluginsOutput(""), []);
+  assert.deepEqual(parseAgyPluginsOutput("[broken"), []);
+  const jsonPlugins = parseAgyPluginsOutput(
+    JSON.stringify([
+      {
+        name: "agy-fast",
+        enabled: true,
+        version: "0.4.1",
+        rules: ["AGENTS.md"],
+        mcpServers: ["fast"],
+        hooks: ["snap"],
+      },
+      { name: "no-mistakes", enabled: false, version: "1.64.0", skills: ["no-mistakes"] },
+    ]),
+  );
+  assert.deepEqual(jsonPlugins, [
+    {
+      name: "agy-fast",
+      enabled: true,
+      version: "0.4.1",
+      source: undefined,
+      components: "1 rule, 1 MCP server, 1 hook",
+    },
+    {
+      name: "no-mistakes",
+      enabled: false,
+      version: "1.64.0",
+      source: undefined,
+      components: "1 skill",
+    },
+  ]);
+
+  const textPlugins = parseAgyPluginsOutput(
+    [
+      "Installed plugins:",
+      "- agy-fast (enabled, 0.4.1)",
+      "    Components: 1 rule, 1 MCP server, 1 hook",
+      "- firebase (enabled)",
+      "- superpowers (disabled, 7.0.2)",
+      "    Source:     antigravity-plugins-partners",
+    ].join("\n"),
+  );
+  assert.equal(textPlugins.length, 3);
+  assert.deepEqual(textPlugins[0], {
+    name: "agy-fast",
+    enabled: true,
+    version: "0.4.1",
+    components: "1 rule, 1 MCP server, 1 hook",
+  });
+  assert.deepEqual(textPlugins[1], { name: "firebase", enabled: true, version: undefined });
+  assert.deepEqual(textPlugins[2], {
+    name: "superpowers",
+    enabled: false,
+    version: "7.0.2",
+    source: "antigravity-plugins-partners",
+  });
+
+  // 4. parseAgyServerStatusOutput: inactive, running multi-line, JSON, empty
+  assert.deepEqual(parseAgyServerStatusOutput(""), { status: "unknown", rawStatus: "unknown" });
+  const inactiveSrv = parseAgyServerStatusOutput("Status: inactive\n");
+  assert.equal(inactiveSrv.status, "inactive");
+  assert.equal(inactiveSrv.rawStatus, "inactive");
+
+  const activeSrv = parseAgyServerStatusOutput("Status: running\nPID: 4321\nActive turns: 2\nSkew: none\n");
+  assert.equal(activeSrv.status, "running");
+  assert.equal(activeSrv.pid, 4321);
+  assert.equal(activeSrv.activeTurns, 2);
+  assert.equal(activeSrv.skew, "none");
+
+  const jsonSrv = parseAgyServerStatusOutput(JSON.stringify({ status: "running", pid: 999, active_turns: 1 }));
+  assert.equal(jsonSrv.status, "running");
+  assert.equal(jsonSrv.pid, 999);
+  assert.equal(jsonSrv.activeTurns, 1);
+
+  // 5. formatDoctorReport includes server/plugins/agents lines when provided
+  const doc = formatDoctorReport({
+    appVersion: APP_VERSION,
+    agyAvailable: true,
+    agyVersion: "1.6.4",
+    transportLabel: "acp v1.6.4",
+    acpLatencyMs: 55,
+    mcpEnabledCount: 2,
+    mcpTotalCount: 3,
+    pluginsEnabledCount: 1,
+    pluginsTotalCount: 2,
+    agentsCount: 2,
+    activeAgent: "coder",
+    serverStatus: activeSrv,
+    terminalCols: 120,
+    terminalRows: 30,
+    mouseEnabled: true,
+    mono: false,
+    snippetCount: 0,
+  });
+  assert.equal(doc.includes(`agyui Doctor (v${APP_VERSION})`), true);
+  assert.equal(doc.includes("server:    running | pid 4321 | 2 active turns | skew: none"), true);
+  assert.equal(doc.includes("plugins:   1/2 enabled"), true);
+  assert.equal(doc.includes("agents:    2 available | active: coder"), true);
+
+  // 6. AgyAcpClient preserves FR-09 sessionOptions into spawn args
+  const acpClient = new AgyAcpClient({
+    sessionOptions: {
+      agent: "coder",
+      addDirs: ["/dir/one", "/dir/two"],
+      sandbox: true,
+      dangerouslySkipPermissions: true,
+    },
+  });
+  assert.deepEqual(acpClient.getSpawnArgs(), [
+    "acp",
+    "--stdio",
+    "--add-dir",
+    "/dir/one",
+    "--add-dir",
+    "/dir/two",
+    "--agent",
+    "coder",
+    "--sandbox",
+    "--dangerously-skip-permissions",
+  ]);
+
+  // 7. hitTestSidebar at minimum width=5 clamps innerW=3 & sparkWidth=3 safely
+  const ultraNarrowSpec = {
+    width: 5,
+    height: 20,
+    paneMode: "sidebar" as const,
+    agyMode: "Build",
+    effortLabel: "",
+    diffMode: "unified",
+    hasContext: false,
+    usageGroups: [],
+    usageHistory: [0.2, 0.8],
+    mcpServers: [],
+    modifiedFiles: [],
+    conversations: [],
+  };
+  // Sparkline is at y=11 (with hasContext=false and empty usageGroups)
+  const sparkInside = hitTestSidebar(1 + 2, 11, ultraNarrowSpec);
+  assert.equal(sparkInside?.kind, "sparkline");
+  // Column past innerW=3 (x = padX(1) + 3 = 4) must NOT hit sparkline
+  assert.equal(hitTestSidebar(4, 11, ultraNarrowSpec), null);
+});
+
+test("NFR-04 CLI entrypoint & launcher: bin/agyui.mjs & src/cli.tsx --version, --help, and SIGTERM runtime /mini alt-screen teardown", async () => {
+  const runProc = (
+    cmd: string,
+    args: string[],
+    env?: NodeJS.ProcessEnv,
+  ): Promise<{ code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string }> =>
+    new Promise((resolve, reject) => {
+      const child = spawn(cmd, args, {
+        stdio: ["ignore", "pipe", "pipe"],
+        env: env ? { ...process.env, ...env } : process.env,
+        windowsHide: true,
+      });
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (d: Buffer) => {
+        stdout += d.toString("utf8");
+      });
+      child.stderr.on("data", (d: Buffer) => {
+        stderr += d.toString("utf8");
+      });
+      child.on("error", reject);
+      child.on("exit", (code, signal) => resolve({ code, signal, stdout, stderr }));
+    });
+
+  // 1. bin/agyui.mjs --version matches package.json / APP_VERSION
+  const verRes = await runProc(process.execPath, [path.resolve("bin", "agyui.mjs"), "--version"]);
+  assert.equal(verRes.code, 0, `Expected exit 0, stderr: ${verRes.stderr}`);
+  assert.equal(verRes.stdout.trim(), `agyui v${APP_VERSION}`);
+
+  // 2. bin/agyui.mjs --help lists all FR-09 session flags
+  const helpRes = await runProc(process.execPath, [path.resolve("bin", "agyui.mjs"), "--help"]);
+  assert.equal(helpRes.code, 0, `Expected exit 0, stderr: ${helpRes.stderr}`);
+  for (const flag of ["--agent=", "--add-dir=", "--conversation=", "--project=", "--server", "--no-server"]) {
+    assert.equal(helpRes.stdout.includes(flag), true, `Missing ${flag} in --help output`);
+  }
+
+  // 3. Real src/cli.tsx process started with `--mini`: toggle `/mini` -> enters alt-screen at runtime ->
+  //    SIGTERM flushes App cleanup & writes `\x1b[?1049l`, DISABLE_SGR_MOUSE, and `\x1b[?25h` before exiting 0
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agyui-cli-sig-"));
+  const logFile = path.join(tmpDir, "stdout.log");
+  const hookFile = path.join(tmpDir, "tty-hook.mjs");
+  const cfgDir = path.join(tmpDir, "cfg");
+
+  fs.writeFileSync(
+    hookFile,
+    `
+import fs from "node:fs";
+const logPath = process.env.AGYUI_TEST_STDOUT_LOG;
+Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
+Object.defineProperty(process.stdout, "columns", { value: 80, configurable: true });
+Object.defineProperty(process.stdout, "rows", { value: 24, configurable: true });
+Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+process.stdin.setRawMode = (mode) => {
+  if (mode) process.send?.("raw-ready");
+  return process.stdin;
+};
+const origWrite = process.stdout.write.bind(process.stdout);
+process.stdout.write = (chunk, encoding, cb) => {
+  const str = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+  fs.appendFileSync(logPath, str, "utf8");
+  return origWrite(chunk, encoding, cb);
+};
+process.on("message", (msg) => {
+  if (msg === "emit-sigterm") {
+    process.emit("SIGTERM", "SIGTERM");
+  }
+});
+`,
+    "utf8",
+  );
+
+  try {
+    const tsxUrl = import.meta.resolve("tsx");
+    const hookUrl = pathToFileURL(hookFile).href;
+    const cliPath = path.resolve("src", "cli.tsx");
+    const cleanEnv: NodeJS.ProcessEnv = { ...process.env };
+    delete cleanEnv.CI;
+    delete cleanEnv.CONTINUOUS_INTEGRATION;
+    delete cleanEnv.GITHUB_ACTIONS;
+
+    const sigRes = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
+      const child = spawn(
+        process.execPath,
+        ["--import", tsxUrl, "--import", hookUrl, cliPath, "--mini", "--no-acp", "--no-animations"],
+        {
+          stdio: ["pipe", "pipe", "pipe", "ipc"],
+          env: {
+            ...cleanEnv,
+            AGYUI_CONFIG_DIR: cfgDir,
+            AGYUI_NO_UPDATE_CHECK: "1",
+            AGYUI_TEST_STDOUT_LOG: logFile,
+          },
+          windowsHide: true,
+        },
+      );
+      child.stdout?.resume();
+      let childStderr = "";
+      child.stderr?.on("data", (d: Buffer) => {
+        childStderr += d.toString("utf8");
+      });
+      let rawReady = false;
+      child.on("message", (msg) => {
+        if (msg === "raw-ready") rawReady = true;
+      });
+      let stage = 0;
+      const poll = setInterval(() => {
+        let content = "";
+        try {
+          content = fs.readFileSync(logFile, "utf8");
+        } catch {
+          return;
+        }
+        if (stage === 0 && rawReady && content.includes("agy mini")) {
+          stage = 1;
+          // Send `/mini` + Enter over real stdin pipe to toggle into alt-screen at runtime
+          setTimeout(() => {
+            if (child.exitCode === null && child.stdin?.writable) {
+              child.stdin.write("/mini");
+              setTimeout(() => {
+                if (child.exitCode === null && child.stdin?.writable) {
+                  child.stdin.write("\r");
+                }
+              }, 80);
+            }
+          }, 50);
+        } else if (stage === 1 && content.includes("\x1b[?1049h")) {
+          stage = 2;
+          clearInterval(poll);
+          setTimeout(() => {
+            if (child.exitCode !== null) return;
+            if (process.platform === "win32") {
+              child.send("emit-sigterm");
+            } else {
+              child.kill("SIGTERM");
+            }
+          }, 60);
+        }
+      }, 25);
+      const killer = setTimeout(() => {
+        clearInterval(poll);
+        child.kill("SIGKILL");
+        const tail = fs.existsSync(logFile) ? fs.readFileSync(logFile, "utf8").slice(-400) : "(no log)";
+        reject(
+          new Error(
+            `Timed out waiting for cli.tsx SIGTERM clean exit (stage=${stage}, rawReady=${rawReady}, stderr=${JSON.stringify(childStderr)}, tail=${JSON.stringify(tail)})`,
+          ),
+        );
+      }, 10_000);
+      child.on("error", (err) => {
+        clearInterval(poll);
+        clearTimeout(killer);
+        reject(err);
+      });
+      child.on("exit", (code, signal) => {
+        clearInterval(poll);
+        clearTimeout(killer);
+        resolve({ code, signal });
+      });
+    });
+
+    assert.equal(sigRes.code, 0, `Expected clean exit code 0 on SIGTERM, got code=${sigRes.code} signal=${sigRes.signal}`);
+    const captured = fs.readFileSync(logFile, "utf8");
+    const enterIdx = captured.indexOf("\x1b[?1049h");
+    const exitIdx = captured.lastIndexOf("\x1b[?1049l");
+    assert.ok(enterIdx >= 0, "Expected runtime /mini toggle to enter alt-screen (\\x1b[?1049h)");
+    assert.ok(exitIdx > enterIdx, "Expected SIGTERM teardown to exit alt-screen (\\x1b[?1049l) after entering it");
+    assert.equal(
+      captured.includes("\x1b[?1006l\x1b[?1003l\x1b[?1000l"),
+      true,
+      "Expected SIGTERM teardown to emit DISABLE_SGR_MOUSE",
+    );
+    assert.equal(
+      captured.includes("\x1b[?25h"),
+      true,
+      "Expected SIGTERM teardown to restore terminal cursor (\\x1b[?25h)",
+    );
+
+    // 4. On POSIX, also verify real OS SIGTERM forwarded through `bin/agyui.mjs` exits cleanly with code 0
+    if (process.platform !== "win32") {
+      const posixRes = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
+        const child = spawn(
+          process.execPath,
+          [path.resolve("bin", "agyui.mjs"), "--mini", "--no-acp", "--no-animations"],
+          {
+            stdio: ["pipe", "pipe", "pipe"],
+            env: { ...process.env, AGYUI_CONFIG_DIR: cfgDir, AGYUI_NO_UPDATE_CHECK: "1" },
+          },
+        );
+        let sent = false;
+        const killer = setTimeout(() => {
+          child.kill("SIGKILL");
+          reject(new Error("Timed out waiting for bin/agyui.mjs SIGTERM exit"));
+        }, 10_000);
+        child.stdout.on("data", (d: Buffer) => {
+          if (!sent && d.toString("utf8").includes("agy mini")) {
+            sent = true;
+            child.kill("SIGTERM");
+          }
+        });
+        child.on("error", (err) => {
+          clearTimeout(killer);
+          reject(err);
+        });
+        child.on("exit", (code, signal) => {
+          clearTimeout(killer);
+          resolve({ code, signal });
+        });
+      });
+      assert.equal(posixRes.code, 0);
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("bugfix (review round): markdown unclosed $$ isolation, closing trailing prose, \\left\\{\\}, inline escapes, display-width tables/diffs & ANSI control-plane parsers", () => {
+  // 1. Unclosed `$$ x = 1` followed by blank line + prose + later `$$ y = 2 $$` must NOT swallow the doc
+  const unclosedThenDisplay = parseMarkdown("$$ x = 1\n\nSome regular prose paragraph.\n\n$$ y = 2 $$");
+  assert.deepEqual(unclosedThenDisplay, [
+    { type: "paragraph", text: "$$ x = 1" },
+    { type: "paragraph", text: "Some regular prose paragraph." },
+    { type: "math", lines: ["y = 2"] },
+  ]);
+
+  // 2. Unclosed `$$ x = 1` followed by fenced code block containing `foo$$` must NOT swallow the code fence
+  const unclosedThenFence = parseMarkdown("$$ x = 1\n\n```sh\necho foo$$\n```");
+  assert.deepEqual(unclosedThenFence, [
+    { type: "paragraph", text: "$$ x = 1" },
+    { type: "code", lang: "sh", lines: ["echo foo$$"] },
+  ]);
+
+  // 3. Multi-line display math closing line with trailing prose must NOT silently drop the trailing prose
+  const closingWithProse = parseMarkdown("$$\nE = mc^2\n$$ is Einstein's formula.");
+  assert.deepEqual(closingWithProse, [
+    { type: "math", lines: ["E = mc^2"] },
+    { type: "paragraph", text: "is Einstein's formula." },
+  ]);
+
+  // 4. renderUnicodeMath preserves escaped braces in `\left\{ x \right\}` and `\{a, b\}` across Unicode & mono
+  assert.equal(renderUnicodeMath("\\left\\{ x \\right\\}", false), "{ x }");
+  assert.equal(renderUnicodeMath("\\left\\{ x \\right\\}", true), "{ x }");
+  assert.equal(renderUnicodeMath("\\{a, b\\}", true), "{a, b}");
+
+  // 5. parseInlineMarkdown: escaped `\$$`, even backslashes `\\$`, and no cross-line `$$` bridging
+  assert.deepEqual(parseInlineMarkdown("\\$$a=1$"), [{ kind: "text", text: "\\$$a=1$" }]);
+  assert.deepEqual(parseInlineMarkdown("\\\\$x = 1$"), [
+    { kind: "text", text: "\\\\" },
+    { kind: "math", text: "x = 1" },
+  ]);
+  assert.deepEqual(parseInlineMarkdown("Cost is $$5\nAnd another $$10"), [
+    { kind: "text", text: "Cost is $$5\nAnd another $$10" },
+  ]);
+  assert.deepEqual(parseInlineMarkdown("$$a$$ + $b = 1$"), [
+    { kind: "math", text: "a" },
+    { kind: "text", text: " + " },
+    { kind: "math", text: "b = 1" },
+  ]);
+
+  // 6. Grapheme displayWidth parity for ZWJ, skin tone, flag, VS16, keycap, CJK, astral 1-cell, combining
+  assert.equal(displayWidth("\u{1F468}\u200D\u{1F469}\u200D\u{1F467}\u200D\u{1F466}"), 2);
+  assert.equal(displayWidth("\u{1F44B}\u{1F3FD}"), 2);
+  assert.equal(displayWidth("\u{1F1FA}\u{1F1F8}"), 2);
+  assert.equal(displayWidth("\u2699\uFE0F"), 2);
+  assert.equal(displayWidth("\u2600\uFE0F"), 2);
+  assert.equal(displayWidth("1\uFE0F\u20E3"), 2);
+  assert.equal(displayWidth("\u{1D465}"), 1);
+  assert.equal(displayWidth("\u4E2D\u6587"), 4);
+  assert.equal(displayWidth("e\u0301"), 1);
+
+  // 7. formatGridTable keeps exact aligned display width <= maxWidth on wide emoji & CJK cells
+  for (const maxW of [20, 16]) {
+    const tbl = formatGridTable(["Icon", "Name"], [["\u{1F525}", "\u4E2D\u6587\u6D4B\u8BD5"]], maxW, false);
+    const widths = tbl.map((l) => displayWidth(l));
+    assert.equal(
+      widths.every((w) => w === widths[0] && w <= maxW),
+      true,
+      `Expected uniform aligned table widths <= ${maxW}, got ${JSON.stringify(widths)}:\n${tbl.join("\n")}`,
+    );
+  }
+
+  // 8. clipCell preserves ZWJ grapheme cluster boundary & exact display width
+  const clippedZwj = clipCell("\u{1F468}\u200D\u{1F469}\u200D\u{1F467}\u200D\u{1F466}abcdef", 4);
+  assert.equal(displayWidth(clippedZwj), 4);
+  assert.equal(clippedZwj.startsWith("\u{1F468}\u200D\u{1F469}\u200D\u{1F467}\u200D\u{1F466}"), true);
+
+  // 9. Control-plane parsers reject Usage/Error noise, strip ANSI escapes, and parse trailing descriptions & inline turns
+  assert.deepEqual(parseAgyAgentsOutput("Usage:\n  agy agents\nError:\n  unauthorized"), []);
+  assert.deepEqual(parseAgyAgentsOutput("\x1b[32m- coder (workspace): Full-stack\x1b[0m"), [
+    { name: "coder", description: "Full-stack", source: "workspace" },
+  ]);
+  assert.deepEqual(parseAgyPluginsOutput("\x1b[36m- agy-fast (enabled, 0.4.1) — Fast tools\x1b[0m"), [
+    { name: "agy-fast", enabled: true, version: "0.4.1" },
+  ]);
+  const inlineSrv = parseAgyServerStatusOutput("\x1b[32mStatus: running\x1b[0m (PID 4321, 2 active turns)");
+  assert.equal(inlineSrv.status, "running");
+  assert.equal(inlineSrv.pid, 4321);
+  assert.equal(inlineSrv.activeTurns, 2);
+  assert.equal(inlineSrv.rawStatus.includes("\x1b"), false);
+});
+
+test("FR-04: hitTestSidebar fullscreen right pane controls (^] and esc)", () => {
+  const base = {
+    height: 24,
+    paneMode: "sidebar" as const,
+    agyMode: "Build",
+    effortLabel: "high",
+    diffMode: "unified",
+    hasContext: false,
+    usageGroups: [],
+    usageHistory: [],
+    mcpServers: [],
+    modifiedFiles: [],
+    conversations: [],
+    isFullscreen: true,
+  };
+
+  // Wide fullscreen (width=80 -> padX=2, innerW=76): `^]` at contentX 70..71, gap at 72, `esc` at 73..75
+  assert.deepEqual(hitTestSidebar(2 + 70, 1, { ...base, width: 80 }), { kind: "tab_cycle" });
+  assert.deepEqual(hitTestSidebar(2 + 71, 1, { ...base, width: 80 }), { kind: "tab_cycle" });
+  assert.equal(hitTestSidebar(2 + 72, 1, { ...base, width: 80 }), null);
+  assert.deepEqual(hitTestSidebar(2 + 73, 1, { ...base, width: 80 }), { kind: "close" });
+  assert.deepEqual(hitTestSidebar(2 + 75, 1, { ...base, width: 80 }), { kind: "close" });
+
+  // Narrow fullscreen (width=22 -> padX=2, innerW=18): `esc` only at contentX 15..17
+  assert.deepEqual(hitTestSidebar(2 + 15, 1, { ...base, width: 22 }), { kind: "close" });
+  assert.deepEqual(hitTestSidebar(2 + 17, 1, { ...base, width: 22 }), { kind: "close" });
+  assert.equal(hitTestSidebar(2 + 14, 1, { ...base, width: 22 }), null);
+
+  // Inline sidebar (isFullscreen=false, width=42 -> padX=2, innerW=38): `^]` stays at contentX 36..37
+  assert.deepEqual(hitTestSidebar(2 + 36, 1, { ...base, width: 42, isFullscreen: false }), {
+    kind: "tab_cycle",
+  });
+  assert.deepEqual(hitTestSidebar(2 + 37, 1, { ...base, width: 42, isFullscreen: false }), {
+    kind: "tab_cycle",
+  });
+});
+
+test("FR-10: computeSessionTabBarLayout & hitTestSessionTabBar (tabs, + New session, scroll arrows, narrow & mono)", () => {
+  const sampleTabs = [
+    { id: "__current__", title: "New session", active: true },
+    { id: "c1", title: "UTS Binus OOP 5 tahun", active: false },
+    { id: "c2", title: "Reading YouTube website", active: false },
+    { id: "c3", title: "Test message", active: false },
+    { id: "c4", title: "Extra session five", active: false },
+  ];
+
+  // 1. Wide layout fits sample tabs + inline "+ New session" with exact span hit-testing
+  const wide = computeSessionTabBarLayout({ cols: 120, padX: 2, tabs: sampleTabs, scrollOffset: 0 });
+  const newSpan = wide.spans.find((s) => s.kind === "new_session");
+  const c1Span = wide.spans.find((s) => s.kind === "session" && s.id === "c1");
+  assert.ok(newSpan && c1Span, "Expected session tab and + New session span in wide layout");
+  assert.equal(newSpan.label.trim(), "+ New session");
+  assert.deepEqual(hitTestSessionTabBar(c1Span.startCol, wide), {
+    kind: "session",
+    id: "c1",
+    title: "UTS Binus OOP 5 tahun",
+    index: 1,
+  });
+  assert.deepEqual(hitTestSessionTabBar(c1Span.endCol - 1, wide), {
+    kind: "session",
+    id: "c1",
+    title: "UTS Binus OOP 5 tahun",
+    index: 1,
+  });
+  assert.deepEqual(hitTestSessionTabBar(newSpan.startCol + 1, wide), { kind: "new_session" });
+  assert.equal(hitTestSessionTabBar(0, wide), null); // left padding
+
+  // 2. Scrolled layout exposes both `<` (scroll_left) and `>` (scroll_right) targets within bounds
+  const scrolled = computeSessionTabBarLayout({
+    cols: 60,
+    padX: 2,
+    tabs: sampleTabs,
+    scrollOffset: 1,
+  });
+  assert.equal(scrolled.canScrollLeft, true);
+  assert.equal(scrolled.canScrollRight, true);
+  const leftArr = scrolled.spans.find((s) => s.kind === "scroll_left");
+  const rightArr = scrolled.spans.find((s) => s.kind === "scroll_right");
+  assert.ok(leftArr && rightArr);
+  assert.deepEqual(hitTestSessionTabBar(leftArr.startCol + 1, scrolled), { kind: "scroll_left" });
+  assert.deepEqual(hitTestSessionTabBar(rightArr.startCol + 1, scrolled), { kind: "scroll_right" });
+  assert.equal(scrolled.spans.every((s) => s.endCol <= 60), true);
+
+  // 3. Narrow widths & emoji/CJK titles never overflow `cols`, and --mono emits pure 7-bit ASCII
+  const emojiTabs = [
+    { id: "__current__", title: "New \u2014 \u{1F680}", active: true },
+    { id: "c1", title: "\u4E2D\u6587\u6D4B\u8BD5 session", active: false },
+    { id: "c2", title: "Third tab \u2026", active: false },
+  ];
+  for (const cols of [20, 28, 44, 80, 120]) {
+    const layColor = computeSessionTabBarLayout({ cols, padX: cols < 44 ? 1 : 2, tabs: emojiTabs, scrollOffset: 0 });
+    const layMono = computeSessionTabBarLayout({ cols, padX: cols < 44 ? 1 : 2, tabs: emojiTabs, scrollOffset: 0, mono: true });
+    for (const s of layColor.spans) {
+      assert.equal(s.endCol <= cols, true, `Color SessionTabBar overflow at cols=${cols}: endCol=${s.endCol}`);
+    }
+    for (const s of layMono.spans) {
+      assert.equal(s.endCol <= cols, true, `Mono SessionTabBar overflow at cols=${cols}: endCol=${s.endCol}`);
+      assert.equal(/[^\x20-\x7e]/.test(s.label), false, `Mono SessionTabBar non-ASCII: "${s.label}"`);
+    }
+  }
 });

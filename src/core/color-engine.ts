@@ -24,6 +24,7 @@ const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v
 const wrapHue = (h: number) => ((h % 360) + 360) % 360;
 
 export function hexToRgb(hex: string): RGB {
+  if (!hex || typeof hex !== "string") return { r: 0, g: 0, b: 0 };
   const clean = hex.replace(/^#/, "");
   const full = clean.length === 3 ? clean.split("").map((c) => c + c).join("") : clean;
   const n = Number.parseInt(full.slice(0, 6), 16);

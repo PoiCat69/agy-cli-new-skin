@@ -40,15 +40,21 @@ export function computePickerWindow(
   optionsLength: number,
   terminalHeight: number,
   preferredStart?: number,
+  opts?: { hasSubtitle?: boolean; mono?: boolean },
 ): { start: number; maxVisible: number } {
-  const maxVisible = Math.max(5, Math.min(12, terminalHeight - 12));
+  const topOffset = Math.floor(terminalHeight / 4);
+  const overhead = 8 + (opts?.hasSubtitle ? 2 : 0) + (opts?.mono ? 2 : 0) + 1; // +1 bottom bar margin
+  const maxVisible = Math.max(4, Math.min(12, terminalHeight - topOffset - overhead));
+  const safeSel = optionsLength > 0 ? Math.max(0, Math.min(optionsLength - 1, selectedIndex)) : 0;
   if (preferredStart !== undefined && optionsLength > 0) {
     const maxStart = Math.max(0, optionsLength - maxVisible);
-    const start = Math.max(0, Math.min(preferredStart, maxStart));
+    let start = Math.max(0, Math.min(preferredStart, maxStart));
+    if (safeSel < start) start = safeSel;
+    else if (safeSel >= start + maxVisible) start = Math.min(maxStart, safeSel - maxVisible + 1);
     return { start, maxVisible };
   }
   const half = Math.floor(maxVisible / 2);
-  let start = Math.max(0, selectedIndex - half);
+  let start = Math.max(0, safeSel - half);
   if (start + maxVisible > optionsLength) {
     start = Math.max(0, optionsLength - maxVisible);
   }
@@ -83,6 +89,7 @@ export function ModalPicker({
     options.length,
     terminalHeight,
     windowStart,
+    { hasSubtitle: Boolean(subtitle), mono },
   );
   const visible = options.slice(start, start + maxVisible);
 
@@ -108,16 +115,16 @@ export function ModalPicker({
       accentColor={accentColor}
     >
       {subtitle ? (
-        <Text color={mono ? undefined : textMuted}>
+        <Text color={mono ? undefined : textMuted} wrap="truncate-end">
           {mono ? monoSanitize(subtitle) : subtitle}
         </Text>
       ) : null}
 
       {/* Filter input */}
       <Box backgroundColor={mono ? undefined : dialogTheme.background.raised.high} paddingX={1}>
-        <Text color={mono ? undefined : query ? textBase : textMuted}>
+        <Text color={mono ? undefined : query ? textBase : textMuted} wrap="truncate-end">
           {query
-            ? `> ${query}${mono ? "_" : "\u258f"}`
+            ? `> ${mono ? monoSanitize(query) : query}${mono ? "_" : "\u258f"}`
             : `> ${mono ? monoSanitize(filterPlaceholder) : filterPlaceholder}`}
         </Text>
       </Box>
@@ -157,7 +164,7 @@ export function ModalPicker({
                   inverse={mono && active}
                   wrap="truncate-end"
                 >
-                  {`${marker} ${label}${opt.badge ? ` [${opt.badge}]` : ""}`}
+                  {`${marker} ${label}${opt.badge ? ` [${mono ? monoSanitize(opt.badge) : opt.badge}]` : ""}`}
                 </Text>
                 {detail ? (
                   <Text
@@ -175,20 +182,23 @@ export function ModalPicker({
       </Box>
 
       <Box flexDirection="row" justifyContent="space-between">
-        <Text color={mono ? undefined : textMuted}>
+        <Text color={mono ? undefined : textMuted} wrap="truncate-end">
           {mono
             ? monoSanitize(footerLeft ?? `${options.length} items`)
             : (footerLeft ?? `${options.length} items`)}
         </Text>
-        <Text
-          color={mono ? undefined : footerRightHovered ? accentColor : textMuted}
-          bold={footerRightHovered}
-          inverse={mono && footerRightHovered}
-        >
-          {mono
-            ? monoSanitize(footerRight ?? "up/down move - enter select")
-            : (footerRight ?? `up/down move ${mono ? "-" : "\u00b7"} enter select`)}
-        </Text>
+        <Box flexShrink={0}>
+          <Text
+            color={mono ? undefined : footerRightHovered ? accentColor : textMuted}
+            bold={footerRightHovered}
+            inverse={mono && footerRightHovered}
+            wrap="truncate-end"
+          >
+            {mono
+              ? monoSanitize(footerRight ?? "up/down move - enter select")
+              : (footerRight ?? `up/down move ${mono ? "-" : "\u00b7"} enter select`)}
+          </Text>
+        </Box>
       </Box>
     </ModalDialog>
   );

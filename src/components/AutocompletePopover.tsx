@@ -29,7 +29,8 @@ export function AutocompletePopover({
   textMuted,
   mono = false,
 }: AutocompletePopoverProps) {
-  const width = Math.max(24, Math.min(maxWidth, 64));
+  const width = Math.max(16, Math.min(maxWidth, 64));
+  const innerBudget = Math.max(8, width - 4 - (mono ? 2 : 0));
   const title =
     state.items[0]?.kind === "arg"
       ? "Command Arguments"
@@ -58,6 +59,7 @@ export function AutocompletePopover({
         const active = idx === selectedIndex || isHovered;
         const label = mono ? monoSanitize(item.label) : item.label;
         const desc = item.description ? (mono ? monoSanitize(item.description) : item.description) : "";
+        const descBudget = innerBudget - ([...label].length + 3);
         return (
           <Box
             key={item.id}
@@ -73,9 +75,9 @@ export function AutocompletePopover({
             >
               {`${active ? (mono ? ">" : "\u203a") : " "} ${label}`}
             </Text>
-            {desc ? (
+            {desc && descBudget >= 4 ? (
               <Text color={mono ? undefined : textMuted} wrap="truncate-end">
-                {` ${desc.slice(0, Math.max(4, width - label.length - 8))}`}
+                {` ${[...desc].slice(0, descBudget).join("")}`}
               </Text>
             ) : null}
           </Box>

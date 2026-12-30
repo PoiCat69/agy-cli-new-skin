@@ -331,6 +331,11 @@ export function runAgyTurnStream(
   onEvent: (event: AgyUiEvent) => void,
   signal?: AbortSignal,
 ): Promise<void> {
+  if (signal?.aborted) {
+    onEvent({ type: "error", message: "Turn aborted by user" });
+    onEvent({ type: "turn_done" });
+    return Promise.resolve();
+  }
   return new Promise((resolve) => {
     const child = spawn("agy", buildAgyPrintStreamArgs(prompt, opts), {
       stdio: ["ignore", "pipe", "pipe"],
@@ -345,6 +350,7 @@ export function runAgyTurnStream(
     let emittedTurnDone = false;
 
     const emitParsedLine = (line: string) => {
+      if (finished) return;
       const trimmed = line.trim();
       if (!trimmed) return;
       const parsed = parseAgyNdjsonLine(trimmed);
@@ -398,10 +404,12 @@ export function runAgyTurnStream(
 
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => {
+      if (finished) return;
       stdoutBuf += chunk;
       const lines = stdoutBuf.split(/\r?\n/);
       stdoutBuf = lines.pop() ?? "";
       for (const line of lines) {
+        if (finished) return;
         emitParsedLine(line);
       }
     });
@@ -418,7 +426,7 @@ export function runAgyTurnStream(
 
     child.on("close", (code) => {
       signal?.removeEventListener("abort", onAbort);
-      if (stdoutBuf.trim()) {
+      if (!finished && stdoutBuf.trim()) {
         emitParsedLine(stdoutBuf);
       }
       if (code !== 0 && code !== null) {

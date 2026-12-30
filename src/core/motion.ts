@@ -276,4 +276,28 @@ export const ICONS = {
   toolEdit: "\u2190 Edit",
   toolWrite: "# Wrote",
   toolCreate: "# Created",
+  warning: "!",
+  question: "?",
 } as const;
+
+/** Pure 7-bit ASCII fallbacks for every geometric icon in `ICONS` (PRD FR-07 / design.md §5.3). */
+export const ICONS_MONO: Record<keyof typeof ICONS, string> = {
+  connected: "OK",
+  disconnected: "x",
+  dismiss: "x",
+  failed: "!",
+  reconnecting: "*",
+  signalHigh: "*",
+  signalMedium: "*",
+  signalLow: "o",
+  activeSquare: "*",
+  pendingSquare: "-",
+  onboarding: "*",
+  unreadDot: "*",
+  reducedMotionEllipsis: "...",
+  toolEdit: "<- Edit",
+  toolWrite: "# Wrote",
+  toolCreate: "# Created",
+  warning: "!",
+  question: "?",
+};

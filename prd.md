@@ -6,9 +6,10 @@
 
 | Properti | Nilai |
 | --- | --- |
-| **Nama Produk** | AGY CLI New Skin |
-| **Versi PRD** | `1.0.0` |
-| **Status** | Finalized — v1 Implemented |
+| **Nama Produk** | `agyui` (AGY CLI New Skin) |
+| **Versi PRD** | `1.1.0` |
+| **Versi Paket** | `v0.3.6` (single source of truth di `package.json` / `src/core/version.ts`) |
+| **Status** | Finalized — Implemented & Verified (`typecheck` + default & `CI=true` test suite passing) |
 | **Target CLI Host** | `agy.exe` `v1.6.4` (`C:\Users\farre\AppData\Local\agy\bin\agy.exe`, integrasi `agy acp --stdio` & `stream-json`) |
 | **Runtime & UI Stack** | **Node.js `v24` + Ink `v8` (React 19 + Yoga Flexbox + TypeScript)** |
 | **Referensi Desain Utama** | [design.md](file:///c:/Users/farre/Downloads/agy%20cli%20new%20skin/design.md) |
@@ -43,9 +44,9 @@ Antarmuka CLI tradisional dan TUI generik kerap menghadapi empat kelemahan utama
 
 | ID | Tujuan | Deskripsi Ringkas |
 | --- | --- | --- |
-| **G1** | **3 Mode Frontend Terpadu** | Menyediakan Fullscreen Alt-Screen TUI (`agy-tui`), Mini Split-Footer (`agy-tui --mini`, `footerHeight: 4`) dengan *native scrollback*, dan mode `mono` pure-ASCII (`agy-tui --mono`, `[A]`) yang berbagi token & logika inti yang sama. |
+| **G1** | **3 Mode Frontend Terpadu** | Menyediakan Fullscreen Alt-Screen TUI (`agyui`), Mini Split-Footer (`agyui --mini`, `footerHeight: 4`) dengan *native scrollback*, dan mode `mono` pure-ASCII (`agyui --mono`, `[A]`) yang berbagi token & logika inti yang sama (termasuk transisi runtime `/mini`). |
 | **G2** | **Semantic Color & Theme Engine** | Menerapkan sistem token 9-step (`100`–`900`) untuk tema default `agy-opencode` (alias `opencode`, Dark & Light), surface overrides (`@dialog`, `@footer`), 35 tema bawaan + tema JSON kustom, serta mesin warna OKLCH/WCAG/OKLab. |
-| **G3** | **Signature Visual Primitives** | Menghadirkan `SplitBorder` (`┃`), *Half-Block Optical Padding* (`▀`/`▄`/`╹`), dan logo blok 3D berbayang AGY (`LOGO_AGY_FULL` & `LOGO_AGY_COMPACT`) sebagai identitas visual khas. |
+| **G3** | **Signature Visual Primitives** | Menghadirkan `SplitBorder` (`┃`), *Half-Block Optical Padding* (`▀`/`▄`/`╹`), logo pixel-art pelangi Antigravity `"A"` (`12×5` half-block rows di `AgyLogo.tsx` & `preview.mjs`), serta matriks logo blok 3D (`LOGO_AGY_FULL` / `LOGO_AGY_COMPACT` / `LOGO_OPENCODE_*`) sebagai identitas visual khas. |
 | **G4** | **Responsive Multi-Pane Layout & Slots** | Menjamin tata letak responsif pada Home, Session, dan Mini dengan *breakpoint* `> 120` col, Right Pane multi-mode (`sidebar`/`panel`/`terminal`), 9 lapis `zIndex`, dan 9 UI Plugin Slots. |
 | **G5** | **Micro-Interactions & Sonic Attention** | Menerapkan 20 preset spinner `1×1` + *adaptive pacing*, `title_shimmer` `60 FPS`, ikon geometris tanpa Nerd Font, dan 5 trigger audio notifikasi perhatian. |
 | **G6** | **Standalone Preview & Testability** | Menyediakan *harness* `preview.mjs` zero-dependency yang dapat diuji secara otomatis pada matriks lebar × mode (`--light`, `--mono`, `--mode=auto|plan|accept-edits`) serta mudah diverifikasi di TTY nyata. |
@@ -93,9 +94,9 @@ Antarmuka CLI tradisional dan TUI generik kerap menghadapi empat kelemahan utama
 - **Prioritas:** `P0`
 - **Referensi Desain:** `design.md` §1 (`frontend-modes.ts`)
 - **Spesifikasi Kebutuhan:**
-  1. **Fullscreen Alt-Screen (`agy-tui`, `FULLSCREEN_RENDERER_CONFIG`):** `screenMode: "alt-screen"`, `clearOnShutdown: true`, `mono: false`.
-  2. **Mini Split-Footer (`agy-tui --mini`, `MINI_SPLIT_FOOTER_CONFIG`):** `screenMode: "split-footer"`, `footerHeight: 4`, `externalOutputMode: "capture-stdout"`, `consoleMode: "disabled"`, `clearOnShutdown: false`, `mono: false`. Output stream dicetak ke *native scrollback* melalui `writeToScrollback`.
-  3. **Mono Pure-ASCII (`agy-tui --mono`):** Transliterasi seluruh karakter non-ASCII (`> 0x7E`) ke 7-bit ASCII via `monoSanitize` menggunakan `PREFIX_ASCII_MAP` dan `GENERAL_ASCII_MAP`, border menggunakan `ASCII_BORDER_CHARS` (`+`, `-`, `|`), dan header Mini menggunakan `formatMiniHeader` (`brand` default `"agy mini"`, prefix `[A]`) dengan pemangkasan path adaptif (`…/dir/tail` atau `.../dir/tail`).
+  1. **Fullscreen Alt-Screen (`agyui`, `FULLSCREEN_RENDERER_CONFIG`):** `screenMode: "alt-screen"`, `clearOnShutdown: true`, `mono: false`.
+  2. **Mini Split-Footer (`agyui --mini`, `MINI_SPLIT_FOOTER_CONFIG`):** `screenMode: "split-footer"`, `footerHeight: 4`, `externalOutputMode: "capture-stdout"`, `consoleMode: "disabled"`, `clearOnShutdown: false`, `mono: false`. Output stream dicetak ke *native scrollback* melalui `writeToScrollback`. Mendukung toggle runtime `/mini` (`\x1b[?1049l` / `\x1b[?1049h`) yang disinkronkan ke `cli.tsx` saat keluar/`SIGINT`/`SIGTERM`.
+  3. **Mono Pure-ASCII (`agyui --mono`):** Transliterasi seluruh karakter non-ASCII (`> 0x7E`) ke 7-bit ASCII via `monoSanitize` menggunakan `PREFIX_ASCII_MAP` dan `GENERAL_ASCII_MAP`, border menggunakan `ASCII_BORDER_CHARS` (`+`, `-`, `|`), dan header Mini menggunakan `formatMiniHeader` (`brand` default `"agy mini"`, prefix `[A]`) dengan pemangkasan path adaptif (`…/dir/tail` atau `.../dir/tail`).
   4. **9 UI Plugin Slots (Fullscreen TUI):** `app`, `home.footer`, `prompt.footer`, `prompt.footer.status`, `prompt.footer.file`, `session.composer.top`, `session.panel`, `sidebar.content`, `sidebar.footer`.
 - **Acceptance Criteria (AC):**
   - Mode `alt-screen` membersihkan buffer saat keluar; mode `split-footer` menyisakan riwayat percakapan di *native scrollback* terminal dengan area composer terkunci `4` baris.
@@ -123,9 +124,9 @@ Antarmuka CLI tradisional dan TUI generik kerap menghadapi empat kelemahan utama
 - **Referensi Desain:** `design.md` §3 (`primitives.ts`, `PromptBox.tsx`)
 - **Spesifikasi Kebutuhan:**
   1. **Border Primitives:** `EMPTY_BORDER` (`_E`, semua sisi kosong/spasi) dan `SPLIT_BORDER` (`Za`, `border: ["left", "right"]`, `vertical: "┃"`).
-  2. **Prompt Box & Optical Bottom Cap (`PromptBox.tsx`):** Kotak utama `be` hanya memakai `border: ["left"]` dengan `bottomLeft: "╹"` yang diwarnai sesuai `--mode` AGY (`auto`: `blue`, `plan`: `purple`, `accept-edits`: `green`), membungkus area input (`background.raised.base`), diikuti *nested cap* `yt` (`height: 1`, `border: ["left"]`, `vertical: "╹"`) yang membungkus `xt` (`height: 1`, `border: ["bottom"]`, `horizontal: "▀"`) untuk menciptakan *padding* optik setengah-baris.
-  3. **3D Shadowed Block Logo (`LOGO_AGY_FULL` & `LOGO_AGY_COMPACT`):** Matriks logo blok AGY CLI `agy cli` (`LOGO_AGY_FULL`: lebar `25` col — `14` kiri + `1` spasi + `10` kanan, 4 baris) dan kompak `LOGO_AGY_COMPACT` (lebar `4+1+4` col) menggunakan 3 marker kontrol identik dengan OpenCode (`h9`/`c1`): `_` (spasi dengan `bg = shadow`), `^` (`▀` dengan `fg = text`, `bg = shadow`), dan `~` (`▀` dengan `fg = shadow`, `bg = transparent`). Mendukung warna hex **3-digit maupun 6-digit** di `renderLogoLineAnsi`. Matriks asli `h9`/`c1` tetap dipertahankan sebagai `LOGO_OPENCODE_FULL` / `LOGO_OPENCODE_COMPACT`.
-  4. **Degradasi Logo:** Otomatis turun ke mode kompak/label saat terminal `width < 29` atau mode `--mono` (`[A]`).
+  2. **Prompt Box, Plan & Build UX & Optical Bottom Cap (`PromptBox.tsx`):** Kotak utama `be` hanya memakai `border: ["left"]` dengan `bottomLeft: "╹"` yang diwarnai sesuai `--mode` AGY (`auto`/`Build`: `blue`, `plan`/`Plan`: `purple`, `accept-edits`: `green`), mendukung toggle cepat **`Tab`** antara **`Build`** (`auto`) dan **`Plan`** (`plan`), perintah **`/plan`** & **`/build`**, serta *clickable Plan handoff bar* saat di mode Plan. Membungkus area input (`background.raised.base`), diikuti *nested cap* `yt` (`height: 1`, `border: ["left"]`, `vertical: "╹"`) yang membungkus `xt` (`height: 1`, `border: ["bottom"]`, `horizontal: "▀"`) untuk menciptakan *padding* optik setengah-baris.
+  3. **Identitas Logo Antigravity (`AgyLogo.tsx` & `primitives.ts`):** Tampilan utama (`AgyLogo.tsx` dan `preview.mjs`) merender **logo pixel-art pelangi Antigravity `"A"`** (`12×5` baris *half-block* `▀`/`▄` bergradasi warna) dengan degradasi kompak `< 14` col (`▪ AGY`) dan mode `--mono` (`[A]`). Modul `src/core/primitives.ts` tetap menyimpan matriks logo blok 3D (`LOGO_AGY_FULL` `25` col, `LOGO_AGY_COMPACT`, serta baseline `LOGO_OPENCODE_FULL` / `LOGO_OPENCODE_COMPACT`) dengan 3 marker kontrol (`_`, `^`, `~`) dan dukungan hex **3-digit maupun 6-digit** di `renderLogoLineAnsi`.
+  4. **Degradasi Logo:** Otomatis turun ke mode kompak/label saat terminal `width < 14` (pixel mark `"A"`) atau `width < 29` (logo blok `25` col), serta `--mono` (`[A]`).
 - **Acceptance Criteria (AC):**
   - `renderLogoLineAnsi("█", "#fff", "#000")` memancarkan kode ANSI TrueColor `38;2;255;255;255` (bukan salah parse ke `#000fff`).
   - Di layar `PromptBox`, sisi kanan tidak memiliki border garis, sisi kiri memakai `┃` berwarna aksen agent, dan baris penutup membentuk sudut `╹▀` sejajar secara optik.
@@ -140,7 +141,7 @@ Antarmuka CLI tradisional dan TUI generik kerap menghadapi empat kelemahan utama
      - **Sidebar:** Lebar default `42` col (`gE = 42`), di-*clamp* pada rentang `[5..72]` dan `<= totalWidth - 44`. Menampilkan informasi AGY (`agy usage` kuota + sparkline, status `agy mcp` / `agy plugin`, status `agy server`, dan file termodifikasi).
      - **Min Main Content Width:** `width >= sidebar + 64`.
      - **Right Pane Multi-Mode:** Mendukung pergantian antara `sidebar`, `panel` (termasuk tampilan `agy agentview`), dan `terminal` (*embedded PTY terminal*).
-     - **Panel Inline Threshold:** `PANEL_INLINE_THRESHOLD = 108` col (di bawah `108` col, panel kanan otomatis menjadi *fullscreen*).
+     - **Panel Inline Threshold (`PANEL_INLINE_THRESHOLD = 108`):** Di bawah `108` col, right pane (`info`/`agents`/`shell`) otomatis beralih ke mode **fullscreen** (menyembunyikan composer utama, menampilkan kontrol **`esc`** yang dapat diklik pada *tab bar*, mendukung keluar via **`Esc`**/`Ctrl+B`, dan otomatis mengalah sementara saat **`PermissionDock`** aktif agar pengguna tidak pernah terblokir). Saat terminal melebar kembali ke `>= 108` col, layout kembali ke *inline side-by-side*.
      - **Wide Breakpoint (`> 120` col):** Mengaktifkan *auto-sidebar* (`session.sidebar === "auto"`) dan mengalihkan diff viewer dari `unified` ke `split`.
   3. **Mini Split-Footer:** Area sticky footer tetap setinggi `4` baris (`De = 4`) di atas *native scrollback*.
   4. **Hierarki 9 Lapis Z-Index:**
@@ -221,7 +222,8 @@ Antarmuka CLI tradisional dan TUI generik kerap menghadapi empat kelemahan utama
   2. **Pemetaan Argumen Resmi `agy.exe` v1.6.4:** `buildAgyAcpArgs` dan `buildAgyStreamJsonArgs` harus meneruskan opsi sesi dengan tepat (`--mode`, `--effort`, `--model`, `--agent`, `--add-dir`, `--conversation`, `--continue`, `--project`, `--sandbox`, `--dangerously-skip-permissions`, `--server` / `--no-server`).
   3. **Aksen Mode & Badge Keamanan:** `AGY_MODE_ACCENT` memetakan `auto` → `blue`, `plan` → `purple`, `accept-edits` → `green`; `AGY_FLAG_BADGES` memetakan `--sandbox` → `orange` dan `--dangerously-skip-permissions` → `red` (`unsafe`).
   4. **Parser Event Defensif & Pemetaan Audio:** `parseAgyNdjsonLine` mengonversi baris NDJSON ke *discriminated union* `AgyUiEvent` (`text_delta`, `reasoning_delta`, `tool_start`, `tool_diff`, `permission_request`, `usage_update`, `turn_done`, `error`) dengan pengembalian `null` yang aman untuk baris kosong/JSON rusak; `mapAgyEventToSound` memetakan `turn_done` → `done`, `permission_request` → `permission`, dan `error` → `error`.
-  5. **Control-Plane CLI Queries:** Menggunakan subcommand resmi `agy models`, `agy agents`, `agy conversations`, `agy agentview`, `agy usage`, `agy mcp`, `agy plugin`, dan `agy server` untuk mengisi modal selector, command palette, dan sidebar.
+  5. **Control-Plane CLI Queries & Slash Commands:** Menggunakan subcommand resmi `agy models`, `agy agents`, `agy conversations`, `agy agentview`, `agy usage`, `agy mcp`, `agy plugin`, dan `agy server` untuk mengisi modal selector (termasuk **MCP modal** interaktif dengan toggle connect/disconnect via `Space`/klik), command palette, sidebar, serta perintah `/agents`, `/plugins`, `/server`, dan `/doctor`.
+  6. **Flag Sesi End-to-End di `src/cli.tsx`:** Mendukung `--agent`, `--add-dir` (repeatable), `--conversation` (alias `--resume`/`-r`), `--project`, `--server`, `--no-server`, `-v`/`--version` (tersinkron dengan `package.json`), dan `-h`/`--help`.
 - **Acceptance Criteria (AC):**
   - `buildAgyAcpArgs` selalu diawali `["acp", "--stdio"]` dan meneruskan `--add-dir`, `--agent`, `--sandbox`, `--dangerously-skip-permissions` tanpa flag duplikat/salah.
   - `buildAgyStreamJsonArgs` selalu diawali `["-p", "--input-format", "stream-json", "--output-format", "stream-json"]` dan meneruskan `--server` (`attach`) atau `--no-server` (`embedded`) secara akurat.
@@ -274,15 +276,17 @@ Antarmuka CLI tradisional dan TUI generik kerap menghadapi empat kelemahan utama
 | `src/core/tokens.ts` | Design System | Tema default `agy-opencode` (alias `opencode` v2, 9-step `dark`/`light`), `BUILT_IN_THEMES` (35 tema), resolver token, fallback `text.faint`, `@dialog`/`@footer`, `customOverride`, *cycle guard* | FR-02 |
 | `src/core/color-engine.ts` | Design System | OKLCH ↔ sRGB + gamut clamping, WCAG 2.1 contrast, `generateSystemNeutralRamp` aman `NaN`, OKLab 256-color quantizer, `blendHex` | FR-02, NFR-02, NFR-03 |
 | `src/core/primitives.ts` | Visual Primitives | `EMPTY_BORDER`, `SPLIT_BORDER`, `INK_SPLIT_BORDER_STYLE`, `INK_PROMPT_BORDER_STYLE`, `LOGO_AGY_FULL` (`25` col) / `LOGO_AGY_COMPACT` + baseline `h9`/`c1`, `renderLogoLineAnsi` | FR-03 |
-| `src/core/layout.ts` | Layout Engine | Konstanta dimensi (`75`, `42`, `108`, `120`, `60/88/116`, `De=4`), breakpoint, Z-index stack 9 lapis, modal math | FR-04 |
+| `src/core/layout.ts` | Layout Engine | Konstanta dimensi (`75`, `42`, `108`, `120`, `60/88/116`, `De=4`), breakpoint, `shouldRenderRightPaneFullscreen`, Z-index stack 9 lapis, modal math | FR-04 |
+| `src/core/text-width.ts` | Core / Display Width | Pengukuran lebar sel terminal & pemangkasan *grapheme-safe* (`Intl.Segmenter` + RGI/ZWJ/VS16 emoji + East Asian wide) selaras Ink v8 | FR-04, FR-08, NFR-04 |
+| `src/core/version.ts` | Core / Metadata | *Single source of truth* `APP_VERSION` dari `package.json` untuk CLI (`--version`) dan UI (`/doctor`) | FR-09 |
 | `src/core/motion.ts` | Motion & Assets | `octantGlyph` (`Vx`), 20 spinner presets + adaptive pacing, `title_shimmer`, `ICONS` (`⬖`, `✕`, `⋯`), sound dispatcher | FR-06, FR-07 |
-| `src/core/mouse.ts` | Core / Interaction | Parser & interceptor SGR 1006 (`attachStdinInterceptor`), siklus hidup `ENABLE_SGR_MOUSE`/`DISABLE_SGR_MOUSE`, serta *hit-testing* presisi untuk `PromptBox` footer, Sidebar, `ModalPicker`, `PermissionDock`, `AutocompletePopover`, dan *scrollbar* transkrip | FR-10, NFR-04 |
-| `src/components/AgyLogo.tsx` | UI Component (Ink / React) | Renderer logo blok 3D `agy cli` (`_`/`^`/`~`) dengan degradasi otomatis `< 29` col / `--mono` | FR-03 |
+| `src/core/mouse.ts` | Core / Interaction | Parser & interceptor SGR 1006 (`attachStdinInterceptor` + `StringDecoder("utf8")`), siklus hidup `ENABLE_SGR_MOUSE`/`DISABLE_SGR_MOUSE`, serta *hit-testing* presisi untuk `PromptBox` footer, Sidebar (termasuk kontrol `esc` fullscreen), `ModalPicker`, `PermissionDock`, `AutocompletePopover`, dan *scrollbar* transkrip | FR-10, NFR-04 |
+| `src/components/AgyLogo.tsx` | UI Component (Ink / React) | Renderer logo pixel-art pelangi Antigravity `"A"` (`12×5` half-block rows) dengan degradasi otomatis `< 14` col / `--mono` (`[A]`) | FR-03 |
 | `src/components/Spinner.tsx` | UI Component (Ink / React) | Spinner `1×1` octant dengan *glow blending* (`blendHex`) & *reduced-motion* fallback | FR-06 |
 | `src/components/PromptBox.tsx` | UI Component (Ink / React) | Komponen prompt kiri-saja (`borderLeft` `┃`) + half-block optical cap `╹▀` + footer responsif | FR-03, FR-04 |
 | `src/components/Overlays.tsx` | UI Component (Ink / React) | `ModalDialog` (`60`/`88`/`116`), `ToastNotification` (`SplitBorder` `┃` kiri+kanan), `Popover` (`42` col) | FR-04, FR-05 |
 | `src/App.tsx` | UI Shell (Ink / React) | Shell Fullscreen Home/Session + Mini Split-Footer (`<Static>` scrollback), Command Palette (`Ctrl+P`), Sidebar (`Ctrl+B`), live mode switch (`Tab`) | FR-01, FR-04, FR-09 |
-| `src/cli.tsx` | CLI Entrypoint | Parsing argumen (`--mini`, `--light`, `--mono`, `--mode`, `--model`, `--effort`, `--sandbox`, `--dangerously-skip-permissions`) & mount `render(<App />)` | FR-01, FR-09 |
+| `src/cli.tsx` | CLI Entrypoint | Parsing argumen (`--mini`, `--light`, `--mono`, `--mode`, `--model`, `--effort`, `--agent`, `--add-dir`, `--resume`/`--conversation`, `--project`, `--server`/`--no-server`, `--sandbox`, `--dangerously-skip-permissions`, `-v`/`--version`), tracking alt-screen live & cleanup sinyal `SIGINT`/`SIGTERM` | FR-01, FR-09, NFR-04 |
 | `preview.mjs` | Dev / QA Harness | Demo zero-dependency standalone (`--light`, `--mono`, `--mode=*`, `--static`, split diff `> 120`, resize & cleanup) | FR-08, NFR-04 |
 
 ### 6.2 Roadmap Implementasi (Milestones M1–M5)
@@ -333,7 +337,7 @@ Antarmuka CLI tradisional dan TUI generik kerap menghadapi empat kelemahan utama
 | :---: | :---: | :---: | :---: | :---: | --- |
 | `24`, `38` | Pass | Pass | Pass | Pass | Logo compact (`< 29`), `padX = 1` (`< 44`), unified diff, `0` overflow |
 | `44`, `50` | Pass | Pass | Pass | Pass | `padX = 2`, footer dipangkas rapi tanpa overflow, unified diff |
-| `80` | Pass | Pass | Pass | Pass | Logo penuh `LOGO_AGY_FULL` (`25` col) pada dark/light, unified diff, toast `┃` kiri+kanan |
+| `80` | Pass | Pass | Pass | Pass | Logo pelangi `"A"` (`12×5`) pada dark/light (`[A]` pada `--mono`), unified diff, toast `┃` kiri+kanan |
 | `120` | Pass | Pass | Pass | Pass | Batas atas unified diff (`<= 120`), `0` overflow |
 | `140` | Pass | Pass | Pass | Pass | **`(split diff)`** aktif (`> 120`), aksen `#a383e2` (`plan`) / `#9ee77a` (`accept-edits`), `0` overflow |
 
@@ -363,13 +367,13 @@ Antarmuka CLI tradisional dan TUI generik kerap menghadapi empat kelemahan utama
 
 ### 9.1 Keputusan yang Sudah Ditetapkan (Hasil `/grill-me`)
 1. **Runtime & Stack UI:** **Node.js `v24` + Ink `v8` (React 19 + Yoga Flexbox + TypeScript)** — mainstream, ringan tanpa runtime Bun tambahan maupun native Zig DLL.
-2. **Integrasi Backend AGY (`agy.exe` `v1.6.4`):** **Persistent ACP stdio (`agy acp --stdio`, JSON-RPC 2.0)** melalui `src/core/acp-client.ts` sebagai transport utama (sesi multi-turn, streaming delta/tool/diff, & dialog permission interaktif `session/request_permission`), dilengkapi fallback **NDJSON `stream-json`** (`agy-bridge.ts`) dan *control-plane queries* (`agy models`, `agy usage --json`, `agy conversations list`, `agy mcp list` di `agy-control.ts`).
-3. **Prioritas Delivery Frontend:** **Fullscreen Alt-Screen TUI** sebagai mode default (Home centered → Session + Sidebar `42` col auto `> 120` + Modal/Toast), dengan **`--mini`** (Mini Split-Footer `<Static>` native scrollback) dan **`--mono`** (`7-bit ASCII` `[A]`) tersedia sebagai mode sekunder.
-4. **Cakupan Fitur v1 (Full OpenCode Parity):** Command Palette (`Ctrl+P`), live Model Picker (`agy models`), Effort selector (`none..max`), 35+ Theme Switcher, Markdown + Syntax-Highlighted Code Blocks + Grid Tables + Split/Unified Diff Viewer (`> 120` col), Inline Permission Dock (`Allow once` / `Always` / `Reject`), Autocomplete Popover (`/` slash commands & `@` workspace files), Live Sidebar Widgets (`title_shimmer`, `agy usage` + Braille sparkline, `agy mcp`, modified files `+N -M`), Session History Switcher (`agy conversations`), Right Pane Multi-Mode (`sidebar` / `agentview` / `shell`), dan 9 UI Plugin Slots.
+2. **Integrasi Backend AGY (`agy.exe` `v1.6.4`):** **Persistent ACP stdio (`agy acp --stdio`, JSON-RPC 2.0)** melalui `src/core/acp-client.ts` sebagai transport utama (sesi multi-turn, streaming delta/tool/diff, & dialog permission interaktif `session/request_permission`), dilengkapi fallback **NDJSON `stream-json`** (`agy-bridge.ts`), seluruh flag sesi (`--agent`, `--add-dir`, `--conversation`, `--project`, `--server`, `--no-server`), dan *control-plane queries* (`agy models`, `agy agents`, `agy usage --json`, `agy conversations list`, `agy mcp list`, `agy plugin list`, `agy server status` di `agy-control.ts`).
+3. **Prioritas Delivery Frontend:** **Fullscreen Alt-Screen TUI** sebagai mode default (Home centered → Session + Sidebar `42` col auto `> 120`, otomatis fullscreen `< 108` col sesuai `PANEL_INLINE_THRESHOLD` + Modal/Toast), dengan **`--mini`** (Mini Split-Footer `<Static>` native scrollback, mendukung toggle runtime `/mini`) dan **`--mono`** (`7-bit ASCII` `[A]`) tersedia sebagai mode sekunder.
+4. **Cakupan Fitur v1 (Full OpenCode Parity):** Command Palette (`Ctrl+P`), **Plan & Build UX** (`Build`=`auto`, `Plan`=`plan`, `Tab` toggle, `/plan`, `/build`, clickable Plan handoff bar), live Model Picker (`agy models`), Effort selector (`none..max`), 35+ Theme Switcher, **MCP interactive modal** (`Space`/klik connect/disconnect), Markdown + Syntax-Highlighted Code Blocks + Grid Tables + Unicode Math/Mermaid ringan + Split/Unified Diff Viewer (`> 120` col), Inline Permission Dock (`Allow once` / `Always` / `Reject`), Autocomplete Popover (`/` slash commands & `@` workspace files), Live Sidebar Widgets (`title_shimmer`, `agy usage` + Braille sparkline, `agy mcp`, modified files `+N -M`), Session History Switcher (`agy conversations`), Right Pane Multi-Mode (`sidebar` / `agentview` / `shell`), kontrol diagnostik (`/agents`, `/plugins`, `/server`, `/doctor`), dan 9 UI Plugin Slots.
 5. **Right Pane Terminal & Scroll:** **Pure-JS Integrated Shell Runner** (`child_process`) di Right Pane + keyboard scroll (`PgUp`/`PgDn`) — tanpa risiko build native `node-pty` di Windows.
-6. **Katalog Tema & Brand:** **35 tema bawaan lengkap** (diekstrak persis dari `opencode.exe` `v2.6.7` ke `themes-data.json` + normalizer `themes.ts`) + custom JSON theme loader (`~/.config/agy-tui/themes/*.json`), default **`agy-opencode`** (alias `opencode`) & logo 3D **`agy cli`** (`25` col).
+6. **Katalog Tema & Brand:** **35 tema bawaan lengkap** (diekstrak persis dari `opencode.exe` `v2.6.7` ke `themes-data.json` + normalizer `themes.ts`) + custom JSON theme loader (`~/.config/agyui/themes/*.json`, dengan fallback baca legacy `~/.config/agy-tui/themes/*.json`), default **`agy-opencode`** (alias `opencode`), serta **logo pixel-art pelangi Antigravity `"A"`** (`12×5` half-block rows; matriks blok 3D `LOGO_AGY_FULL` tetap tersedia di `primitives.ts`).
 7. **Notifikasi & Audio:** **Opt-in (nonaktif secara default, `sound: false`)** via `/sound`, `--sound`, atau config; mendukung notifikasi terminal/OS (OSC 9 / OSC 99 + bell `\x07`) dan opsional playback audio kustom lokal di Windows tanpa menyalin MP3 pihak ketiga.
-8. **Distribusi & Config Persisten:** Command global **`agy-tui`** (via `bin/agy-tui.mjs` + `npm link`) agar dapat dijalankan dari direktori proyek mana saja; config persisten disimpan di **`~/.config/agy-tui/config.json`** dan tema kustom di **`~/.config/agy-tui/themes/*.json`**.
+8. **Distribusi & Config Persisten:** Command global **`agyui`** (`v0.3.6`, via `bin/agyui.mjs` + `npm link`, dengan *signal forwarding* `SIGINT`/`SIGTERM`) agar dapat dijalankan dari direktori proyek mana saja; config persisten disimpan di **`~/.config/agyui/config.json`** dan tema kustom di **`~/.config/agyui/themes/*.json`** (path lama `~/.config/agy-tui/` dipertahankan sebagai fallback baca legacy).
 9. **Interaksi Kursor Mouse Menyeluruh (`FR-10`):** Seluruh elemen UI interaktif di mode **Fullscreen** (Home & Session — termasuk *text box*, `mode`/`model`/`effort`/`tab mode`/`ctrl+p commands`, Sidebar, Transcript, *badge* `[#N copy]`, diff, `Queued`, banner *preflight*, dan seluruh modal/popover) wajib mendukung interaksi kursor mouse via SGR 1006 berbasis pengukuran layout Yoga, dengan *escape hatch* `/mouse off` / `--no-mouse` serta preservasi *native scrollback* pada mode `--mini`.
 
 ### 9.2 Keputusan Terbuka yang Tersisa

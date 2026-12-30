@@ -10,7 +10,8 @@ import {
 import { stripModelEffortLabel } from "../core/agy-bridge.ts";
 import { monoSanitize } from "../core/frontend-modes.ts";
 import { ICONS } from "../core/motion.ts";
-import type { SidebarHoverTarget } from "../core/mouse.ts";
+import { computeAgentViewWindow, type SidebarHoverTarget } from "../core/mouse.ts";
+import { displayWidth, fitDisplayWidth, padRightDisplayWidth } from "../core/text-width.ts";
 import { TitleShimmer } from "./TitleShimmer.tsx";
 
 export type ActiveRightPane = "sidebar" | "agentview" | "shell";
@@ -58,15 +59,17 @@ export interface SidebarProps {
   animations?: boolean;
   mono?: boolean;
   hoveredTarget?: SidebarHoverTarget | null;
+  isFullscreen?: boolean;
   sidebarContentSlot?: React.ReactNode;
   sidebarFooterSlot?: React.ReactNode;
 }
 
 function fit(s: string, max: number): string {
-  if (max <= 0) return "";
-  const chars = [...s];
-  if (chars.length <= max) return s;
-  return max <= 1 ? chars.slice(0, max).join("") : `${chars.slice(0, max - 1).join("")}~`;
+  return fitDisplayWidth(s, max, "~");
+}
+
+function padRightCols(text: string, targetCols: number): string {
+  return padRightDisplayWidth(text, targetCols);
 }
 
 function formatTokens(n: number): string {
@@ -104,10 +107,12 @@ export function Sidebar({
   animations = true,
   mono = false,
   hoveredTarget = null,
+  isFullscreen = false,
   sidebarContentSlot,
   sidebarFooterSlot,
 }: SidebarProps) {
-  const innerW = Math.max(12, width - 4);
+  const padX = width >= 16 ? 2 : 1;
+  const innerW = Math.max(1, width - padX * 2);
   const bgRaised = theme.background.raised.base as string;
   const bgRaisedHigh = theme.background.raised.high as string;
   const bgRaisedMax = (theme.background.raised.max as string) ?? bgRaisedHigh;
@@ -129,10 +134,18 @@ export function Sidebar({
       ];
 
   const isCycleHovered = hoveredTarget?.kind === "tab_cycle";
+  const isCloseHovered = hoveredTarget?.kind === "close";
 
   const renderTabs = () => (
-    <Box flexDirection="row" justifyContent="space-between" marginBottom={1}>
-      <Box flexDirection="row" gap={compactTabs ? 0 : 1}>
+    <Box
+      flexDirection="row"
+      justifyContent="space-between"
+      marginBottom={1}
+      height={1}
+      flexShrink={0}
+      overflow="hidden"
+    >
+      <Box flexDirection="row" gap={compactTabs ? 0 : 1} overflow="hidden">
         {tabs.map((t) => {
           const active = t.id === paneMode;
           const hovered = hoveredTarget?.kind === "tab" && hoveredTarget.pane === t.id;
@@ -144,13 +157,42 @@ export function Sidebar({
               bold={active || hovered}
               inverse={mono && active}
               underline={mono && hovered && !active}
+              wrap="truncate-end"
             >
               {compactTabs ? `${t.label} ` : ` ${t.label} `}
             </Text>
           );
         })}
       </Box>
-      {innerW >= 18 ? (
+      {isFullscreen && innerW >= 24 ? (
+        <Box flexDirection="row" gap={1} flexShrink={0}>
+          <Text
+            color={mono ? undefined : isCycleHovered ? accentColor : textMuted}
+            backgroundColor={mono ? undefined : isCycleHovered ? bgRaisedHigh : bgRaised}
+            bold={isCycleHovered}
+            inverse={mono && isCycleHovered}
+          >
+            ^]
+          </Text>
+          <Text
+            color={mono ? undefined : isCloseHovered ? accentColor : textMuted}
+            backgroundColor={mono ? undefined : isCloseHovered ? bgRaisedHigh : bgRaised}
+            bold={isCloseHovered}
+            inverse={mono && isCloseHovered}
+          >
+            esc
+          </Text>
+        </Box>
+      ) : isFullscreen && innerW >= 18 ? (
+        <Text
+          color={mono ? undefined : isCloseHovered ? accentColor : textMuted}
+          backgroundColor={mono ? undefined : isCloseHovered ? bgRaisedHigh : bgRaised}
+          bold={isCloseHovered}
+          inverse={mono && isCloseHovered}
+        >
+          esc
+        </Text>
+      ) : innerW >= 18 ? (
         <Text
           color={mono ? undefined : isCycleHovered ? accentColor : textMuted}
           backgroundColor={mono ? undefined : isCycleHovered ? bgRaisedHigh : bgRaised}
@@ -164,32 +206,48 @@ export function Sidebar({
   );
 
   if (paneMode === "agentview") {
-    const visibleCount = Math.max(4, height - 8);
-    const slice = conversations.slice(0, visibleCount);
+    const { start, visibleCount } = computeAgentViewWindow(
+      selectedConversationIdx,
+      conversations.length,
+      height,
+    );
+    const slice = conversations.slice(start, start + visibleCount);
+    const rangeHint =
+      conversations.length > visibleCount
+        ? ` (${start + 1}-${Math.min(conversations.length, start + slice.length)}/${conversations.length})`
+        : ` (${conversations.length})`;
     return (
       <Box
         width={width}
+        height={height}
+        overflow="hidden"
         backgroundColor={mono ? undefined : bgRaised}
-        paddingX={2}
+        paddingX={padX}
         paddingY={1}
         flexDirection="column"
       >
         {renderTabs()}
-        <Text color={mono ? undefined : textBase} bold>
-          {`${mono ? "*" : ICONS.onboarding} Agent View (${conversations.length})`}
+        <Text color={mono ? undefined : textBase} bold wrap="truncate-end">
+          {fit(`${mono ? "*" : ICONS.onboarding} Agent View${rangeHint}`, innerW)}
         </Text>
-        <Text color={mono ? undefined : textMuted}>
+        <Text color={mono ? undefined : textMuted} wrap="truncate-end">
           {fit("Click or enter to load", innerW)}
         </Text>
-        <Box flexDirection="column" marginTop={1} gap={0}>
+        <Box flexDirection="column" flexShrink={0} marginTop={1} gap={0}>
           {slice.length === 0 ? (
-            <Text color={mono ? undefined : textMuted}>No saved conversations</Text>
+            <Text color={mono ? undefined : textMuted} wrap="truncate-end">
+              {fit("No saved conversations", innerW)}
+            </Text>
           ) : (
-            slice.map((conv, idx) => {
-              const active = idx === selectedConversationIdx;
-              const hovered = hoveredTarget?.kind === "conversation" && hoveredTarget.index === idx;
+            slice.map((conv, vIdx) => {
+              const realIdx = start + vIdx;
+              const active = realIdx === selectedConversationIdx;
+              const hovered = hoveredTarget?.kind === "conversation" && hoveredTarget.index === realIdx;
               const badge = conv.status === "waiting" ? (mono ? "[!]" : "\u25cf") : (mono ? "o" : "\u25cb");
               const titleText = mono ? monoSanitize(conv.title) : conv.title;
+              const metaText = mono
+                ? monoSanitize(`  ${conv.modified} ${sep} ${conv.size}`)
+                : `  ${conv.modified} ${sep} ${conv.size}`;
               const rowBg = mono ? undefined : hovered ? bgRaisedHigh : bgRaised;
               return (
                 <Box key={conv.id} flexDirection="column" marginBottom={0}>
@@ -200,14 +258,14 @@ export function Sidebar({
                     inverse={mono && (active || hovered)}
                     wrap="truncate-end"
                   >
-                    {fit(`${badge} ${titleText}`, innerW).padEnd(hovered ? innerW : 0, " ")}
+                    {hovered ? padRightCols(fit(`${badge} ${titleText}`, innerW), innerW) : fit(`${badge} ${titleText}`, innerW)}
                   </Text>
                   <Text
                     color={mono ? undefined : hovered ? textBase : textMuted}
                     backgroundColor={rowBg}
                     wrap="truncate-end"
                   >
-                    {fit(`  ${conv.modified} ${sep} ${conv.size}`, innerW).padEnd(hovered ? innerW : 0, " ")}
+                    {hovered ? padRightCols(fit(metaText, innerW), innerW) : fit(metaText, innerW)}
                   </Text>
                 </Box>
               );
@@ -230,30 +288,34 @@ export function Sidebar({
         allLines.push({ text: l });
       }
     }
-    const maxVisible = Math.max(4, height - 10);
+    const shellMarginY = height <= 9 ? 0 : 1;
+    const maxVisible = Math.max(1, height - (shellMarginY === 0 ? 6 : 8));
     const endIdx = Math.max(0, allLines.length - shellScrollOffset);
     const startIdx = Math.max(0, endIdx - maxVisible);
     const windowLines = allLines.slice(startIdx, endIdx);
     const shellHovered = hoveredTarget?.kind === "shell_area";
+    const shellInputPadX = innerW >= 6 ? 1 : 0;
 
     return (
       <Box
         width={width}
+        height={height}
+        overflow="hidden"
         backgroundColor={mono ? undefined : bgRaised}
-        paddingX={2}
+        paddingX={padX}
         paddingY={1}
         flexDirection="column"
       >
         {renderTabs()}
-        <Box flexDirection="row" justifyContent="space-between">
-          <Text color={mono ? undefined : shellFocused || shellHovered ? accentColor : textBase} bold>
-            {`Shell ${shellFocused ? "(focused)" : "(click / ^T)"}`}
+        <Box flexDirection="row" justifyContent="space-between" height={1} flexShrink={0} overflow="hidden">
+          <Text color={mono ? undefined : shellFocused || shellHovered ? accentColor : textBase} bold wrap="truncate-end">
+            {fit(`Shell ${shellFocused ? "(focused)" : "(click / ^T)"}`, innerW >= 18 ? innerW - 8 : innerW)}
           </Text>
-          <Text color={mono ? undefined : textMuted}>PgUp/Dn</Text>
+          {innerW >= 18 ? <Text color={mono ? undefined : textMuted}>PgUp/Dn</Text> : null}
         </Box>
-        <Box flexDirection="column" flexGrow={1} marginY={1}>
+        <Box flexDirection="column" flexGrow={1} minHeight={0} overflow="hidden" marginY={shellMarginY}>
           {windowLines.length === 0 ? (
-            <Text color={mono ? undefined : textMuted}>
+            <Text color={mono ? undefined : textMuted} wrap="truncate-end">
               {fit("Click or Ctrl+T to run commands", innerW)}
             </Text>
           ) : (
@@ -269,15 +331,25 @@ export function Sidebar({
                         ? accentColor
                         : textBase
                 }
+                wrap="truncate-end"
               >
                 {fit(mono ? monoSanitize(l.text) : l.text, innerW)}
               </Text>
             ))
           )}
         </Box>
-        <Box backgroundColor={mono ? undefined : shellHovered ? bgRaisedMax : bgRaisedHigh} paddingX={1}>
-          <Text color={mono ? undefined : shellFocused || shellHovered ? textBase : textMuted}>
-            {fit(`> ${shellInput}${shellFocused ? (mono ? "_" : "\u258f") : ""}`, innerW - 2)}
+        <Box
+          flexShrink={0}
+          height={1}
+          overflow="hidden"
+          backgroundColor={mono ? undefined : shellHovered ? bgRaisedMax : bgRaisedHigh}
+          paddingX={shellInputPadX}
+        >
+          <Text color={mono ? undefined : shellFocused || shellHovered ? textBase : textMuted} wrap="truncate-end">
+            {fit(
+              `> ${mono ? monoSanitize(shellInput) : shellInput}${shellFocused ? (mono ? "_" : "\u258f") : ""}`,
+              Math.max(1, innerW - shellInputPadX * 2),
+            )}
           </Text>
         </Box>
       </Box>
@@ -285,7 +357,7 @@ export function Sidebar({
   }
 
   // Default: Sidebar Info Widgets (explicit marginTop={1} matches hitTestSidebar 1:1)
-  const sparkWidth = Math.min(23, Math.max(10, innerW - 2));
+  const sparkWidth = Math.max(1, Math.min(23, innerW >= 12 ? innerW - 2 : innerW));
   const sparkline = renderBrailleSparkline(usageHistory, sparkWidth, mono);
   const sparkChars = [...sparkline];
   const ctxPct = contextSize > 0 ? Math.min(100, Math.round((contextUsed / contextSize) * 100)) : 0;
@@ -302,7 +374,12 @@ export function Sidebar({
   const sparkHovered = hoveredTarget?.kind === "sparkline" ? hoveredTarget : null;
   const mcpHeaderHovered = hoveredTarget?.kind === "mcp_header";
 
-  const cleanModel = stripModelEffortLabel(modelLabel);
+  const cleanModelRaw = stripModelEffortLabel(modelLabel);
+  const cleanModel = mono ? monoSanitize(cleanModelRaw) : cleanModelRaw;
+  const safeAgyMode = mono ? monoSanitize(agyMode) : agyMode;
+  const safeEffort = mono ? monoSanitize(effortLabel) : effortLabel;
+  const safeDiffMode = mono ? monoSanitize(diffMode) : diffMode;
+  const safeTransport = mono ? monoSanitize(transportLabel) : transportLabel;
   const refreshIcon = mono ? "[r]" : ICONS.reconnecting;
 
   const renderHeaderRow = (
@@ -320,7 +397,7 @@ export function Sidebar({
         inverse={mono && hovered}
         wrap="truncate-end"
       >
-        {hovered ? text.padEnd(innerW, " ") : text}
+        {hovered ? padRightCols(text, innerW) : text}
       </Text>
     );
   };
@@ -328,15 +405,17 @@ export function Sidebar({
   return (
     <Box
       width={width}
+      height={height}
+      overflow="hidden"
       backgroundColor={mono ? undefined : bgRaised}
-      paddingX={2}
+      paddingX={padX}
       paddingY={1}
       flexDirection="column"
     >
       {renderTabs()}
 
       {/* Session Title with TitleShimmer */}
-      <Box flexDirection="column">
+      <Box flexDirection="column" flexShrink={0}>
         {titleHovered ? (
           <Text
             color={mono ? undefined : accentColor}
@@ -345,14 +424,17 @@ export function Sidebar({
             inverse={mono}
             wrap="truncate-end"
           >
-            {fit(
-              innerW >= 18
-                ? `${fit(mono ? monoSanitize(sessionTitle) : sessionTitle, innerW - 9).padEnd(innerW - 8, " ")}sessions`
-                : mono
-                  ? monoSanitize(sessionTitle)
-                  : sessionTitle,
+            {padRightCols(
+              fit(
+                innerW >= 18
+                  ? `${padRightCols(fit(mono ? monoSanitize(sessionTitle) : sessionTitle, innerW - 9), innerW - 8)}sessions`
+                  : mono
+                    ? monoSanitize(sessionTitle)
+                    : sessionTitle,
+                innerW,
+              ),
               innerW,
-            ).padEnd(innerW, " ")}
+            )}
           </Text>
         ) : (
           <TitleShimmer
@@ -364,41 +446,53 @@ export function Sidebar({
             mono={mono}
           />
         )}
-        <Box flexDirection="row">
-          <Text
-            color={mono ? undefined : modeHovered ? accentColor : textMuted}
-            backgroundColor={mono ? undefined : modeHovered ? bgRaisedHigh : bgRaised}
-            bold={modeHovered}
-            inverse={mono && modeHovered}
-            wrap="truncate-end"
-          >
-            {fit(agyMode, innerW)}
-          </Text>
-          {effortLabel ? (
-            <>
-              <Text color={mono ? undefined : textMuted}>{` ${sep} `}</Text>
+        {(() => {
+          const modeSummary = `${safeAgyMode}${safeEffort ? ` ${sep} ${safeEffort}` : ""} ${sep} ${safeDiffMode}`;
+          if (!modeHovered && !effortHovered && !diffHovered && displayWidth(modeSummary) > innerW) {
+            return (
+              <Text color={mono ? undefined : textMuted} wrap="truncate-end">
+                {fit(modeSummary, innerW)}
+              </Text>
+            );
+          }
+          return (
+            <Box flexDirection="row" height={1} flexShrink={0} overflow="hidden">
               <Text
-                color={mono ? undefined : effortHovered ? accentColor : textMuted}
-                backgroundColor={mono ? undefined : effortHovered ? bgRaisedHigh : bgRaised}
-                bold={effortHovered}
-                inverse={mono && effortHovered}
+                color={mono ? undefined : modeHovered ? accentColor : textMuted}
+                backgroundColor={mono ? undefined : modeHovered ? bgRaisedHigh : bgRaised}
+                bold={modeHovered}
+                inverse={mono && modeHovered}
                 wrap="truncate-end"
               >
-                {effortLabel}
+                {fit(safeAgyMode, innerW)}
               </Text>
-            </>
-          ) : null}
-          <Text color={mono ? undefined : textMuted}>{` ${sep} `}</Text>
-          <Text
-            color={mono ? undefined : diffHovered ? accentColor : textMuted}
-            backgroundColor={mono ? undefined : diffHovered ? bgRaisedHigh : bgRaised}
-            bold={diffHovered}
-            inverse={mono && diffHovered}
-            wrap="truncate-end"
-          >
-            {diffMode}
-          </Text>
-        </Box>
+              {safeEffort ? (
+                <>
+                  <Text color={mono ? undefined : textMuted}>{` ${sep} `}</Text>
+                  <Text
+                    color={mono ? undefined : effortHovered ? accentColor : textMuted}
+                    backgroundColor={mono ? undefined : effortHovered ? bgRaisedHigh : bgRaised}
+                    bold={effortHovered}
+                    inverse={mono && effortHovered}
+                    wrap="truncate-end"
+                  >
+                    {safeEffort}
+                  </Text>
+                </>
+              ) : null}
+              <Text color={mono ? undefined : textMuted}>{` ${sep} `}</Text>
+              <Text
+                color={mono ? undefined : diffHovered ? accentColor : textMuted}
+                backgroundColor={mono ? undefined : diffHovered ? bgRaisedHigh : bgRaised}
+                bold={diffHovered}
+                inverse={mono && diffHovered}
+                wrap="truncate-end"
+              >
+                {safeDiffMode}
+              </Text>
+            </Box>
+          );
+        })()}
         <Text
           color={mono ? undefined : modelHovered ? accentColor : textMuted}
           backgroundColor={mono ? undefined : modelHovered ? bgRaisedHigh : bgRaised}
@@ -406,7 +500,7 @@ export function Sidebar({
           inverse={mono && modelHovered}
           wrap="truncate-end"
         >
-          {modelHovered ? fit(cleanModel, innerW).padEnd(innerW, " ") : fit(cleanModel, innerW)}
+          {modelHovered ? padRightCols(fit(cleanModel, innerW), innerW) : fit(cleanModel, innerW)}
         </Text>
         <Text
           color={mono ? undefined : transportHovered ? textBase : textMuted}
@@ -415,8 +509,8 @@ export function Sidebar({
           wrap="truncate-end"
         >
           {transportHovered
-            ? fit(`transport: ${transportLabel}`, innerW).padEnd(innerW, " ")
-            : fit(`transport: ${transportLabel}`, innerW)}
+            ? padRightCols(fit(`transport: ${safeTransport}`, innerW), innerW)
+            : fit(`transport: ${safeTransport}`, innerW)}
         </Text>
         <Text
           color={mono ? undefined : thinkingHovered ? accentColor : textMuted}
@@ -426,7 +520,7 @@ export function Sidebar({
           wrap="truncate-end"
         >
           {thinkingHovered
-            ? fit(`thinking: ${showThinking ? "visible" : "hidden"}`, innerW).padEnd(innerW, " ")
+            ? padRightCols(fit(`thinking: ${showThinking ? "visible" : "hidden"}`, innerW), innerW)
             : fit(`thinking: ${showThinking ? "visible" : "hidden"}`, innerW)}
         </Text>
         {contextSize > 0 ? (() => {
@@ -444,14 +538,14 @@ export function Sidebar({
           const ctxTail = ` (${ctxPct}%)${ctxSuffix}`;
           const ctxLabel = `${ctxBase}${ctxTail}`;
           const rowBg = mono ? undefined : contextHovered ? bgRaisedHigh : bgRaised;
-          const freeCols = innerW - [...ctxBase].length - [...ctxTail].length - 1;
+          const freeCols = innerW - displayWidth(ctxBase) - displayWidth(ctxTail) - 1;
           if (freeCols >= 5) {
             const barW = Math.min(8, freeCols - 1);
             const bar = renderQuotaBarParts(contextUsed / contextSize, barW, mono);
-            const totalLen = [...ctxBase].length + 1 + barW + [...ctxTail].length;
+            const totalLen = displayWidth(ctxBase) + 1 + barW + displayWidth(ctxTail);
             const padRight = contextHovered && totalLen < innerW ? " ".repeat(innerW - totalLen) : "";
             return (
-              <Box flexDirection="row" backgroundColor={rowBg}>
+              <Box flexDirection="row" height={1} flexShrink={0} overflow="hidden" backgroundColor={rowBg}>
                 <Text
                   color={mono ? undefined : ctxColor}
                   backgroundColor={rowBg}
@@ -494,14 +588,14 @@ export function Sidebar({
               inverse={mono && contextHovered}
               wrap="truncate-end"
             >
-              {contextHovered ? fit(ctxLabel, innerW).padEnd(innerW, " ") : fit(ctxLabel, innerW)}
+              {contextHovered ? padRightCols(fit(ctxLabel, innerW), innerW) : fit(ctxLabel, innerW)}
             </Text>
           );
         })() : null}
       </Box>
 
       {/* Usage Quota + Braille Sparkline */}
-      <Box flexDirection="column" marginTop={1}>
+      <Box flexDirection="column" marginTop={1} flexShrink={0}>
         {sparkHovered ? (
           <Text color={mono ? undefined : textBase} bold wrap="truncate-end">
             {fit(`Quota ${sep} ${Math.round(sparkHovered.value * 100)}%`, innerW)}
@@ -510,7 +604,9 @@ export function Sidebar({
           renderHeaderRow("Quota", quotaHeaderHovered, refreshIcon)
         )}
         {usageGroups.length === 0 ? (
-          <Text color={mono ? undefined : textMuted}>Loading agy usage...</Text>
+          <Text color={mono ? undefined : textMuted} wrap="truncate-end">
+            {fit("Loading agy usage...", innerW)}
+          </Text>
         ) : (() => {
           const visibleGroups = usageGroups.slice(0, 2);
           const labelColW = Math.min(
@@ -518,14 +614,17 @@ export function Sidebar({
             Math.max(
               4,
               ...visibleGroups.flatMap((grp) =>
-                grp.buckets.map((bk) => [...(bk.window || bk.name)].length),
+                grp.buckets.map((bk) => {
+                  const lbl = bk.window || bk.name;
+                  return displayWidth(mono ? monoSanitize(lbl) : lbl);
+                }),
               ),
             ),
           );
           return visibleGroups.map((g, gIdx) => (
-            <Box key={g.name} flexDirection="column">
+            <Box key={`${g.name}-${gIdx}`} flexDirection="column" flexShrink={0}>
               <Text color={mono ? undefined : textMuted} wrap="truncate-end">
-                {fit(g.name, innerW)}
+                {fit(mono ? monoSanitize(g.name) : g.name, innerW)}
               </Text>
               {g.buckets.map((b, bIdx) => {
                 const pct = Math.round(b.remainingFraction * 100);
@@ -540,17 +639,25 @@ export function Sidebar({
                   hoveredTarget.groupIndex === gIdx &&
                   hoveredTarget.bucketIndex === bIdx;
                 const rowBg = mono ? undefined : hovered ? bgRaisedHigh : bgRaised;
-                const rawLabel = b.window || b.name;
+                const rawLabelBase = b.window || b.name;
+                const rawLabel = mono ? monoSanitize(rawLabelBase) : rawLabelBase;
                 const pctStr = `${String(pct).padStart(3, " ")}%`;
                 const barW = Math.min(16, innerW - (2 + labelColW + 1 + 1 + 4));
                 if (barW >= 4) {
-                  const labelPart = `  ${fit(rawLabel, labelColW).padEnd(labelColW, " ")} `;
+                  const labelPart = `  ${padRightCols(fit(rawLabel, labelColW), labelColW)} `;
                   const bar = renderQuotaBarParts(b.remainingFraction, barW, mono);
                   const pctPart = ` ${pctStr}`;
-                  const totalLen = [...labelPart].length + barW + [...pctPart].length;
+                  const totalLen = displayWidth(labelPart) + barW + displayWidth(pctPart);
                   const padRight = hovered && totalLen < innerW ? " ".repeat(innerW - totalLen) : "";
                   return (
-                    <Box key={b.id || b.window} flexDirection="row" backgroundColor={rowBg}>
+                    <Box
+                      key={`${b.id || b.window}-${bIdx}`}
+                      flexDirection="row"
+                      height={1}
+                      flexShrink={0}
+                      overflow="hidden"
+                      backgroundColor={rowBg}
+                    >
                       <Text
                         color={mono ? undefined : hovered ? textBase : textMuted}
                         backgroundColor={rowBg}
@@ -588,14 +695,14 @@ export function Sidebar({
                 const lineText = fit(`  ${rawLabel}: ${pct}%`, innerW);
                 return (
                   <Text
-                    key={b.id || b.window}
+                    key={`${b.id || b.window}-${bIdx}`}
                     color={mono ? undefined : barColor}
                     backgroundColor={rowBg}
                     bold={hovered}
                     inverse={mono && hovered}
                     wrap="truncate-end"
                   >
-                    {hovered ? lineText.padEnd(innerW, " ") : lineText}
+                    {hovered ? padRightCols(lineText, innerW) : lineText}
                   </Text>
                 );
               })}
@@ -629,10 +736,12 @@ export function Sidebar({
       </Box>
 
       {/* MCP Servers */}
-      <Box flexDirection="column" marginTop={1}>
+      <Box flexDirection="column" marginTop={1} flexShrink={0}>
         {renderHeaderRow(`MCP (${mcpServers.length})`, mcpHeaderHovered, mono ? "[>]" : "\u203a")}
         {mcpServers.length === 0 ? (
-          <Text color={mono ? undefined : textMuted}>No MCP servers</Text>
+          <Text color={mono ? undefined : textMuted} wrap="truncate-end">
+            {fit("No MCP servers", innerW)}
+          </Text>
         ) : (
           mcpServers.slice(0, 5).map((m, idx) => {
             const ok = m.status === "enabled";
@@ -641,13 +750,16 @@ export function Sidebar({
             const hovered = hoveredTarget?.kind === "mcp_item" && hoveredTarget.index === idx;
             const rowBg = mono ? undefined : hovered ? bgRaisedHigh : bgRaised;
             const showStatus = innerW >= 20;
-            const nameMax = showStatus ? Math.max(6, innerW - statusLabel.length - 4) : Math.max(6, innerW - 2);
+            const nameMax = showStatus ? Math.max(1, innerW - statusLabel.length - 4) : Math.max(1, innerW - 2);
             const fittedName = fit(mono ? monoSanitize(m.name) : m.name, nameMax);
             return (
               <Box
-                key={m.name}
+                key={`${m.name}-${idx}`}
                 flexDirection="row"
                 justifyContent="space-between"
+                height={1}
+                flexShrink={0}
+                overflow="hidden"
                 backgroundColor={rowBg}
               >
                 <Text
@@ -660,7 +772,7 @@ export function Sidebar({
                   <Text color={mono ? undefined : ok ? theme.text.feedback.success.base : textMuted}>
                     {dot}
                   </Text>
-                  {` ${fittedName}`}
+                  {innerW >= 3 ? ` ${fittedName}` : ""}
                 </Text>
                 {showStatus ? (
                   <Text
@@ -680,20 +792,28 @@ export function Sidebar({
 
       {/* Modified Files */}
       {modifiedFiles.length > 0 ? (
-        <Box flexDirection="column" marginTop={1}>
-          <Text color={mono ? undefined : textBase} bold>
+        <Box flexDirection="column" marginTop={1} flexShrink={0}>
+          <Text color={mono ? undefined : textBase} bold wrap="truncate-end">
             {hoveredTarget?.kind === "modified_item"
               ? fit(`Modified (${modifiedFiles.length}) ${sep} R-click diff`, innerW)
-              : `Modified (${modifiedFiles.length})`}
+              : fit(`Modified (${modifiedFiles.length})`, innerW)}
           </Text>
           {modifiedFiles.slice(0, 5).map((f, idx) => {
             const hovered = hoveredTarget?.kind === "modified_item" && hoveredTarget.index === idx;
             const rowBg = mono ? undefined : hovered ? bgRaisedHigh : bgRaised;
+            const addText = `+${f.additions}`;
+            const delText = ` -${f.deletions}`;
+            const statsLen = addText.length + delText.length;
+            const showStats = innerW >= statsLen + 4;
+            const pathBudget = showStats ? Math.max(1, innerW - statsLen - 1) : innerW;
             return (
               <Box
-                key={f.path}
+                key={`${f.path}-${idx}`}
                 flexDirection="row"
                 justifyContent="space-between"
+                height={1}
+                flexShrink={0}
+                overflow="hidden"
                 backgroundColor={rowBg}
               >
                 <Text
@@ -702,10 +822,14 @@ export function Sidebar({
                   inverse={mono && hovered}
                   wrap="truncate-end"
                 >
-                  {fit(mono ? monoSanitize(f.path) : f.path, Math.max(8, innerW - 10))}
+                  {fit(mono ? monoSanitize(f.path) : f.path, pathBudget)}
                 </Text>
-                <Text color={mono ? undefined : theme.diff.text.added}>{`+${f.additions}`}</Text>
-                <Text color={mono ? undefined : theme.diff.text.removed}>{` -${f.deletions}`}</Text>
+                {showStats ? (
+                  <Box flexDirection="row" flexShrink={0}>
+                    <Text color={mono ? undefined : theme.diff.text.added}>{addText}</Text>
+                    <Text color={mono ? undefined : theme.diff.text.removed}>{delText}</Text>
+                  </Box>
+                ) : null}
               </Box>
             );
           })}

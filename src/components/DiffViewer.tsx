@@ -9,6 +9,7 @@ import {
 } from "../core/diff-parser.ts";
 import { monoSanitize } from "../core/frontend-modes.ts";
 import type { DiffViewMode } from "../core/layout.ts";
+import { padRightDisplayWidth } from "../core/text-width.ts";
 
 export interface DiffViewerProps {
   path: string;
@@ -47,6 +48,10 @@ function lineColors(kind: DiffLine["kind"] | undefined, theme: Record<string, an
   };
 }
 
+function padRightCols(text: string, targetCols: number): string {
+  return padRightDisplayWidth(text, targetCols);
+}
+
 export function DiffViewer({
   path: filePath,
   diffText,
@@ -58,7 +63,7 @@ export function DiffViewer({
   expanded = false,
   hoveredExpand = false,
 }: DiffViewerProps) {
-  const safeWidth = Math.max(24, width);
+  const safeWidth = Math.max(1, width);
   const parsed = parseUnifiedDiff(diffText, filePath);
   const effectiveMode = resolveEffectiveDiffMode(parsed, mode);
   const modeLabel =
@@ -80,7 +85,7 @@ export function DiffViewer({
           inverse={mono && hoveredExpand}
           wrap="truncate-end"
         >
-          {clipCell(label, safeWidth).padEnd(safeWidth, " ")}
+          {padRightCols(clipCell(label, safeWidth), safeWidth)}
         </Text>
       );
     }
@@ -96,7 +101,7 @@ export function DiffViewer({
           inverse={mono && hoveredExpand}
           wrap="truncate-end"
         >
-          {clipCell(label, safeWidth).padEnd(safeWidth, " ")}
+          {padRightCols(clipCell(label, safeWidth), safeWidth)}
         </Text>
       );
     }
@@ -115,7 +120,7 @@ export function DiffViewer({
       const num = String(line.oldLine ?? line.newLine ?? "").padStart(3, " ");
       const sign = line.kind === "add" ? "+" : line.kind === "remove" ? "-" : " ";
       const raw = `${num} ${sign} ${mono ? monoSanitize(line.text) : line.text}`;
-      return clipCell(raw, colW).padEnd(colW, " ");
+      return padRightCols(clipCell(raw, colW), colW);
     };
 
     return (
@@ -135,7 +140,7 @@ export function DiffViewer({
                 color={mono ? undefined : theme.diff.text.hunkHeader}
                 backgroundColor={mono ? undefined : theme.background.raised.base}
               >
-                {text.padEnd(safeWidth, " ")}
+                {padRightCols(text, safeWidth)}
               </Text>
             );
           }
@@ -177,14 +182,14 @@ export function DiffViewer({
               color={mono ? undefined : theme.diff.text.hunkHeader}
               backgroundColor={mono ? undefined : theme.background.raised.base}
             >
-              {text.padEnd(safeWidth, " ")}
+              {padRightCols(text, safeWidth)}
             </Text>
           );
         }
         const c = lineColors(line.kind, theme);
         const num = String(line.newLine ?? line.oldLine ?? "").padStart(4, " ");
         const raw = `${num} ${c.sign} ${mono ? monoSanitize(line.text) : line.text}`;
-        const fitted = clipCell(raw, safeWidth).padEnd(safeWidth, " ");
+        const fitted = padRightCols(clipCell(raw, safeWidth), safeWidth);
         return (
           <Text key={idx} color={mono ? undefined : c.fg} backgroundColor={mono ? undefined : c.bg}>
             {fitted}

@@ -66,10 +66,35 @@ const SHORTCUT_GROUPS: Array<{ title: string; items: Array<[string, string]> }> 
   },
 ];
 
+const SHORTCUT_TOTAL_ROWS = SHORTCUT_GROUPS.reduce(
+  (acc, g, idx) => acc + (idx > 0 ? 1 : 0) + 1 + g.items.length,
+  0,
+);
+
+/** Compute maximum vertical scroll offset for `ShortcutsModal` at the given terminal height. */
+export function computeShortcutsMaxScroll(terminalHeight: number, mono = false): number {
+  const topOffset = Math.floor(terminalHeight / 4);
+  const overhead = 6 + (mono ? 2 : 0) + 1; // ModalDialog chrome + bottom status bar
+  const maxVisible = Math.max(4, Math.min(SHORTCUT_TOTAL_ROWS, terminalHeight - topOffset - overhead));
+  return Math.max(0, SHORTCUT_TOTAL_ROWS - maxVisible);
+}
+
+/** Compute visible line count for `PreviewModal` without overflowing short terminals. */
+export function computePreviewMaxVisible(
+  terminalHeight: number,
+  hasSubtitle = false,
+  mono = false,
+): number {
+  const topOffset = Math.floor(terminalHeight / 4);
+  const overhead = 6 + (hasSubtitle ? 2 : 0) + (mono ? 2 : 0) + 1; // ModalDialog chrome + bottom status bar
+  return Math.max(4, Math.min(20, terminalHeight - topOffset - overhead));
+}
+
 function clip(text: string, max: number): string {
   if (max <= 0) return "";
-  const chars = [...text];
-  if (chars.length <= max) return text;
+  const clean = text.replace(/\t/g, "  ");
+  const chars = [...clean];
+  if (chars.length <= max) return clean;
   return max <= 3 ? chars.slice(0, max).join("") : `${chars.slice(0, max - 3).join("")}...`;
 }
 
@@ -98,7 +123,8 @@ export function ShortcutsModal({
   });
 
   const topOffset = Math.floor(terminalHeight / 4);
-  const maxVisible = Math.max(6, Math.min(rows.length, terminalHeight - topOffset - 6));
+  const overhead = 6 + (mono ? 2 : 0) + 1;
+  const maxVisible = Math.max(4, Math.min(rows.length, terminalHeight - topOffset - overhead));
   const maxStart = Math.max(0, rows.length - maxVisible);
   const start = Math.max(0, Math.min(maxStart, scrollOffset));
   const visible = rows.slice(start, start + maxVisible);
@@ -226,7 +252,7 @@ export function PreviewModal({
 }: PreviewModalProps) {
   const modalW = Math.max(24, Math.min(getDialogWidth("large"), terminalWidth - 2));
   const innerW = Math.max(18, modalW - 4 - (mono ? 2 : 0));
-  const maxVisible = Math.max(6, Math.min(20, terminalHeight - 11));
+  const maxVisible = computePreviewMaxVisible(terminalHeight, Boolean(subtitle), mono);
   const maxStart = Math.max(0, lines.length - maxVisible);
   const start = Math.max(0, Math.min(maxStart, scrollOffset));
   const visible = lines.slice(start, start + maxVisible);

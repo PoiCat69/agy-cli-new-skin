@@ -77,6 +77,12 @@ export const shouldAutoShowSidebar = (
   return terminalWidth - verticalTabsWidth > LAYOUT.WIDE_BREAKPOINT;
 };
 
+/** Right pane switches to fullscreen automatically below `PANEL_INLINE_THRESHOLD` (108 cols). */
+export const shouldRenderRightPaneFullscreen = (
+  terminalWidth: number,
+  showSidebar: boolean,
+): boolean => showSidebar && terminalWidth < LAYOUT.PANEL_INLINE_THRESHOLD;
+
 export interface ScrollbarMetrics {
   visible: boolean;
   trackHeight: number;

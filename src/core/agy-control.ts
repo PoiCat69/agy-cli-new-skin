@@ -7,6 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { splitModelIdAndEffort, stripModelEffortLabel } from "./agy-bridge.ts";
+import { stripAnsiEscapes } from "./text-width.ts";
 
 export interface AgyModelItem {
   id: string;
@@ -39,6 +40,29 @@ export interface AgyMcpItem {
   type: string;
   status: "enabled" | "disabled" | string;
   command: string;
+}
+
+export interface AgyAgentItem {
+  name: string;
+  description: string;
+  source?: string;
+}
+
+export interface AgyPluginItem {
+  name: string;
+  enabled: boolean;
+  version?: string;
+  source?: string;
+  components?: string;
+}
+
+export interface AgyServerStatus {
+  status: "running" | "inactive" | "unknown";
+  rawStatus: string;
+  pid?: number;
+  activeTurns?: number;
+  skew?: string;
+  detail?: string;
 }
 
 /** Parse output TSV dari `agy models` */
@@ -160,6 +184,336 @@ export function parseAgyMcpOutput(stdout: string): AgyMcpItem[] {
 }
 
 /**
+ * Defensive parser for `agy agents` (supports JSON, TSV, columnar table, bulleted list, or plain names).
+ */
+export function parseAgyAgentsOutput(stdout: string): AgyAgentItem[] {
+  const cleanOut = stripAnsiEscapes(stdout);
+  const trimmedAll = cleanOut.trim();
+  if (!trimmedAll) return [];
+
+  if (trimmedAll.startsWith("[") || trimmedAll.startsWith("{")) {
+    try {
+      const parsed: any = JSON.parse(trimmedAll);
+      const list = Array.isArray(parsed)
+        ? parsed
+        : Array.isArray(parsed?.agents)
+          ? parsed.agents
+          : Array.isArray(parsed?.command?.data?.agents)
+            ? parsed.command.data.agents
+            : null;
+      if (list) {
+        const seen = new Set<string>();
+        const out: AgyAgentItem[] = [];
+        for (const item of list) {
+          if (typeof item === "string") {
+            const name = item.trim();
+            if (name && !seen.has(name)) {
+              seen.add(name);
+              out.push({ name, description: "" });
+            }
+            continue;
+          }
+          if (!item || typeof item !== "object") continue;
+          const name = String(item.name ?? item.id ?? "").trim();
+          if (!name || seen.has(name)) continue;
+          seen.add(name);
+          const description = typeof item.description === "string" ? item.description.trim() : "";
+          const source = typeof item.source === "string" && item.source.trim() ? item.source.trim() : undefined;
+          out.push({ name, description, source });
+        }
+        return out;
+      }
+    } catch {
+      // Fall through to text parser
+    }
+  }
+
+  const items: AgyAgentItem[] = [];
+  const seen = new Set<string>();
+  const addItem = (name: string, description: string, source?: string) => {
+    const cleanName = name.trim();
+    if (!cleanName || seen.has(cleanName)) return;
+    seen.add(cleanName);
+    items.push({ name: cleanName, description: description.trim(), source: source?.trim() || undefined });
+  };
+
+  for (const rawLine of cleanOut.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    if (
+      /^(?:fetching\b|available agents\s*:|installed agents\s*:|no\s+(?:custom\s+)?agents\b|usage\s*:|error\s*:|warning\s*:|flags\s*:|commands\s*:|options\s*:|failed\b)/i.test(
+        trimmed,
+      ) ||
+      /^NAME\s+(?:SOURCE|TYPE|MODEL|DESCRIPTION)\b/i.test(trimmed) ||
+      /^[-=]{3,}$/.test(trimmed)
+    ) {
+      continue;
+    }
+
+    // Indented metadata lines under a bullet item (e.g. `    Source: ...`); ignore orphan indented lines
+    if (/^\s{2,}/.test(rawLine)) {
+      if (items.length === 0) continue;
+      const srcMatch = /^Source:\s*(.+)$/i.exec(trimmed);
+      if (srcMatch) {
+        items[items.length - 1].source = srcMatch[1].trim();
+        continue;
+      }
+      const descMatch = /^Description:\s*(.+)$/i.exec(trimmed);
+      if (descMatch) {
+        items[items.length - 1].description = descMatch[1].trim();
+        continue;
+      }
+      continue;
+    }
+
+    // Bullet item: `- coder (project): Full-stack coder` or `- coder - description`
+    const bullet = /^[-*]\s+([^\s:(]+)(?:\s*\(([^)]+)\))?(?:\s*:\s*(.*)|\s+-\s+(.*)|\s{2,}(.*))?$/.exec(trimmed);
+    if (bullet) {
+      addItem(bullet[1], bullet[3] ?? bullet[4] ?? bullet[5] ?? "", bullet[2]);
+      continue;
+    }
+
+    // TSV line
+    if (trimmed.includes("\t")) {
+      const cols = trimmed.split("\t").map((c) => c.trim());
+      if (cols.length >= 3) {
+        addItem(cols[0], cols.slice(2).join(" "), cols[1]);
+      } else if (cols.length === 2) {
+        addItem(cols[0], cols[1]);
+      }
+      continue;
+    }
+
+    // Multi-space columnar table
+    const cols = trimmed.split(/\s{2,}/);
+    if (cols.length >= 3) {
+      addItem(cols[0], cols.slice(2).join(" "), cols[1]);
+      continue;
+    }
+    if (cols.length === 2) {
+      addItem(cols[0], cols[1]);
+      continue;
+    }
+
+    // Plain single-token agent name (exclude CLI headers ending in `:` or flags starting with `-`)
+    if (/^[A-Za-z0-9_][A-Za-z0-9_.:/-]*$/.test(trimmed) && !trimmed.endsWith(":")) {
+      addItem(trimmed, "");
+    }
+  }
+  return items;
+}
+
+function summarizePluginComponents(rec: Record<string, unknown>): string | undefined {
+  if (typeof rec.components === "string" && rec.components.trim()) {
+    return rec.components.trim();
+  }
+  const parts: string[] = [];
+  const countArr = (key: string, singular: string, plural: string) => {
+    const val = rec[key];
+    if (Array.isArray(val) && val.length > 0) {
+      parts.push(`${val.length} ${val.length === 1 ? singular : plural}`);
+    }
+  };
+  countArr("skills", "skill", "skills");
+  countArr("rules", "rule", "rules");
+  countArr("mcpServers", "MCP server", "MCP servers");
+  countArr("hooks", "hook", "hooks");
+  return parts.length > 0 ? parts.join(", ") : undefined;
+}
+
+/**
+ * Defensive parser for `agy plugin list` (supports both `--json` and text output from agy.exe v1.6.4).
+ */
+export function parseAgyPluginsOutput(stdout: string): AgyPluginItem[] {
+  const cleanOut = stripAnsiEscapes(stdout);
+  const trimmedAll = cleanOut.trim();
+  if (!trimmedAll) return [];
+
+  if (trimmedAll.startsWith("[") || trimmedAll.startsWith("{")) {
+    try {
+      const parsed: any = JSON.parse(trimmedAll);
+      const list = Array.isArray(parsed)
+        ? parsed
+        : Array.isArray(parsed?.plugins)
+          ? parsed.plugins
+          : Array.isArray(parsed?.command?.data?.plugins)
+            ? parsed.command.data.plugins
+            : null;
+      if (list) {
+        const seen = new Set<string>();
+        const out: AgyPluginItem[] = [];
+        for (const item of list) {
+          if (!item || typeof item !== "object") continue;
+          const rec = item as Record<string, unknown>;
+          const name = String(rec.name ?? "").trim();
+          if (!name || seen.has(name)) continue;
+          seen.add(name);
+          const enabled =
+            typeof rec.enabled === "boolean"
+              ? rec.enabled
+              : String(rec.status ?? "").trim().toLowerCase() === "enabled";
+          const version = typeof rec.version === "string" && rec.version.trim() ? rec.version.trim() : undefined;
+          const source = typeof rec.source === "string" && rec.source.trim() ? rec.source.trim() : undefined;
+          const components = summarizePluginComponents(rec);
+          out.push({ name, enabled, version, source, components });
+        }
+        return out;
+      }
+    } catch {
+      // Fall through to text parser
+    }
+  }
+
+  const items: AgyPluginItem[] = [];
+  const seen = new Set<string>();
+  for (const rawLine of cleanOut.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (
+      !trimmed ||
+      /^(?:installed plugins\s*:|no plugins\b|fetching\b|usage\s*:|error\s*:)/i.test(trimmed) ||
+      /^NAME\s+(?:STATUS|ENABLED|VERSION)\b/i.test(trimmed)
+    ) {
+      continue;
+    }
+
+    // Indented metadata lines (`Source: ...`, `Components: ...`)
+    if (/^\s{2,}/.test(rawLine) && items.length > 0) {
+      const srcMatch = /^Source:\s*(.+)$/i.exec(trimmed);
+      if (srcMatch) {
+        items[items.length - 1].source = srcMatch[1].trim();
+        continue;
+      }
+      const compMatch = /^Components:\s*(.+)$/i.exec(trimmed);
+      if (compMatch) {
+        items[items.length - 1].components = compMatch[1].trim();
+        continue;
+      }
+      continue;
+    }
+
+    // Native `agy plugin list` bullet format: `- agy-fast (enabled, 0.4.1)` or with trailing description
+    const bullet = /^[-*]\s+([^\s(]+)(?:\s*\(([^)]*)\))?(?:\s+(?:[-—–:]\s*)?.*)?$/.exec(trimmed);
+    if (bullet) {
+      const name = bullet[1].trim();
+      if (!name || seen.has(name)) continue;
+      seen.add(name);
+      let enabled = true;
+      let version: string | undefined;
+      if (bullet[2]) {
+        for (const tok of bullet[2].split(",").map((t) => t.trim()).filter(Boolean)) {
+          const lower = tok.toLowerCase();
+          if (lower === "enabled") enabled = true;
+          else if (lower === "disabled") enabled = false;
+          else if (!version) version = tok;
+        }
+      }
+      items.push({ name, enabled, version });
+      continue;
+    }
+
+    // Tabular fallback: `NAME  STATUS  VERSION`
+    const cols = trimmed.split(/\s{2,}/);
+    if (cols.length >= 2) {
+      const name = cols[0].trim();
+      if (!name || seen.has(name)) continue;
+      seen.add(name);
+      const statusLower = cols[1].trim().toLowerCase();
+      const enabled = statusLower === "enabled" || statusLower === "true" || statusLower === "active";
+      const version = cols[2]?.trim() || undefined;
+      items.push({ name, enabled, version });
+    }
+  }
+  return items;
+}
+
+/**
+ * Defensive parser for `agy server status` (supports `Status: inactive`, multi-line key/value, and JSON).
+ */
+export function parseAgyServerStatusOutput(stdout: string): AgyServerStatus {
+  const cleanOut = stripAnsiEscapes(stdout);
+  const trimmedAll = cleanOut.trim();
+  if (!trimmedAll) {
+    return { status: "unknown", rawStatus: "unknown" };
+  }
+
+  const classify = (raw: string): "running" | "inactive" | "unknown" => {
+    const lower = raw.toLowerCase();
+    if (/\b(?:inactive|stopped|offline|not running|down)\b/.test(lower)) return "inactive";
+    if (/\b(?:running|active|online|healthy|listening)\b/.test(lower)) return "running";
+    return "unknown";
+  };
+
+  if (trimmedAll.startsWith("{")) {
+    try {
+      const parsed: any = JSON.parse(trimmedAll);
+      const data = parsed?.command?.data ?? parsed;
+      const rawStatus =
+        typeof data?.status === "string"
+          ? data.status.trim()
+          : typeof data?.state === "string"
+            ? data.state.trim()
+            : typeof data?.running === "boolean"
+              ? data.running
+                ? "running"
+                : "inactive"
+              : "unknown";
+      const pid = typeof data?.pid === "number" && Number.isFinite(data.pid) ? data.pid : undefined;
+      const activeRaw = data?.active_turns ?? data?.activeTurns;
+      const activeTurns = typeof activeRaw === "number" && Number.isFinite(activeRaw) ? activeRaw : undefined;
+      const skew = typeof data?.skew === "string" && data.skew.trim() ? data.skew.trim() : undefined;
+      return {
+        status: classify(rawStatus),
+        rawStatus,
+        pid,
+        activeTurns,
+        skew,
+      };
+    } catch {
+      // Fall through to text parser
+    }
+  }
+
+  let rawStatus = "";
+  let pid: number | undefined;
+  let activeTurns: number | undefined;
+  let skew: string | undefined;
+  const lines = trimmedAll.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+
+  for (const line of lines) {
+    const statusMatch = /^Status:\s*(.+)$/i.exec(line);
+    if (statusMatch) {
+      rawStatus = statusMatch[1].trim();
+    }
+    const pidMatch = /\bPID[:=\s]+(\d+)\b/i.exec(line);
+    if (pidMatch && pid === undefined) {
+      pid = Number.parseInt(pidMatch[1], 10);
+    }
+    const turnsMatch =
+      /\bActive\s+turns?[:=\s]+(\d+)\b/i.exec(line) ?? /\b(\d+)\s+active\s+turns?\b/i.exec(line);
+    if (turnsMatch && activeTurns === undefined) {
+      activeTurns = Number.parseInt(turnsMatch[1], 10);
+    }
+    const skewMatch = /^Skew:\s*(.+)$/i.exec(line);
+    if (skewMatch && skew === undefined) {
+      skew = skewMatch[1].trim();
+    }
+  }
+
+  if (!rawStatus) {
+    rawStatus = lines[0] ?? "unknown";
+  }
+
+  return {
+    status: classify(rawStatus),
+    rawStatus,
+    pid,
+    activeTurns,
+    skew,
+    detail: lines.length > 1 ? lines.join(" | ") : lines[0],
+  };
+}
+
+/**
  * Braille sparkline (23 kolom default, `lc()` di chunk-kd7kaknr.js).
  * Memetakan array nilai [0..1] ke karakter Braille 4-level (atau pure-ASCII ` .:-=#` di mode mono).
  */
@@ -269,6 +623,41 @@ export async function fetchAgyMcpServers(): Promise<AgyMcpItem[]> {
   return parseAgyMcpOutput(out);
 }
 
+export async function fetchAgyAgents(): Promise<AgyAgentItem[]> {
+  const out = await runAgySubcommand(["agents"], 8000);
+  return parseAgyAgentsOutput(out);
+}
+
+export async function fetchAgyPlugins(): Promise<AgyPluginItem[]> {
+  const jsonOut = await runAgySubcommand(["plugin", "list", "--json"], 8000);
+  const trimmedJson = jsonOut.trim();
+  if (trimmedJson.startsWith("[") || trimmedJson.startsWith("{")) {
+    try {
+      const parsedJson: unknown = JSON.parse(trimmedJson);
+      if (
+        Array.isArray(parsedJson) ||
+        (parsedJson &&
+          typeof parsedJson === "object" &&
+          (Array.isArray((parsedJson as Record<string, unknown>).plugins) ||
+            Array.isArray(
+              ((parsedJson as Record<string, unknown>).command as Record<string, any> | undefined)?.data?.plugins,
+            )))
+      ) {
+        return parseAgyPluginsOutput(trimmedJson);
+      }
+    } catch {
+      // Fall through to text parser
+    }
+  }
+  const textOut = await runAgySubcommand(["plugin", "list"], 8000);
+  return parseAgyPluginsOutput(textOut);
+}
+
+export async function fetchAgyServerStatus(): Promise<AgyServerStatus> {
+  const out = await runAgySubcommand(["server", "status"], 6000);
+  return parseAgyServerStatusOutput(out);
+}
+
 export async function toggleAgyMcpServer(
   name: string,
   enable: boolean,
@@ -308,8 +697,16 @@ export function formatRelativeToolPath(text: string, cwd = process.cwd()): strin
   const normHome = normalize(os.homedir());
   const isWin = process.platform === "win32" || /^[A-Za-z]:\//.test(normCwd);
 
+  const decodeUriSafe = (raw: string): string => {
+    try {
+      return decodeURIComponent(raw);
+    } catch {
+      return raw;
+    }
+  };
+
   const simplifySinglePath = (raw: string): string => {
-    const cleaned = normalize(raw);
+    const cleaned = normalize(/^file:\/\//i.test(raw) ? decodeUriSafe(raw) : raw);
     if (!cleaned) return raw;
     const compareCleaned = isWin ? cleaned.toLowerCase() : cleaned;
     if (normCwd) {
@@ -330,12 +727,12 @@ export function formatRelativeToolPath(text: string, cwd = process.cwd()): strin
   };
 
   // Replace file:/// URIs, Windows absolute paths, and POSIX absolute paths inside free text
-  let out = text.replace(/file:\/\/\/[^\s"'`]+/gi, (m) => simplifySinglePath(m));
+  let out = text.replace(/file:\/\/\/[^\s"'`)]+/gi, (m) => simplifySinglePath(m));
   if (normCwd) {
     const cwdVariants = [normCwd, normCwd.replace(/\//g, "\\")];
     for (const v of cwdVariants) {
       const escaped = v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      const re = new RegExp(`(?:/?)${escaped}([/\\\\][^\\s"'\`)]*)?`, isWin ? "gi" : "g");
+      const re = new RegExp(`(?:/?)${escaped}(?:([/\\\\][^\\s"'\`)]*)|(?=$|\\s|["'\`)]))`, isWin ? "gi" : "g");
       out = out.replace(re, (_matched, rest: string | undefined) => {
         if (!rest || rest === "/" || rest === "\\") return ".";
         return rest.replace(/^[/\\]+/, "").replace(/\\/g, "/");
@@ -346,7 +743,7 @@ export function formatRelativeToolPath(text: string, cwd = process.cwd()): strin
     const homeVariants = [normHome, normHome.replace(/\//g, "\\")];
     for (const v of homeVariants) {
       const escaped = v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      const re = new RegExp(`(?:/?)${escaped}(?=[/\\\\]|$|\\s)`, isWin ? "gi" : "g");
+      const re = new RegExp(`(?:/?)${escaped}(?=[/\\\\]|$|\\s|["'\`)])`, isWin ? "gi" : "g");
       out = out.replace(re, "~");
     }
   }

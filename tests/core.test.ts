@@ -34,6 +34,7 @@ import {
   getPromptHorizontalPadding,
   resolveDiffViewMode,
   shouldAutoShowSidebar,
+  shouldRenderRightPaneFullscreen,
 } from "../src/core/layout.ts";
 import {
   ICONS,
@@ -221,6 +222,11 @@ test("layout: constants, breakpoints & clamping", () => {
   assert.equal(resolveDiffViewMode(121), "split");
   assert.equal(shouldAutoShowSidebar(120), false);
   assert.equal(shouldAutoShowSidebar(121), true);
+  assert.equal(shouldRenderRightPaneFullscreen(107, true), true);
+  assert.equal(shouldRenderRightPaneFullscreen(80, true), true);
+  assert.equal(shouldRenderRightPaneFullscreen(108, true), false);
+  assert.equal(shouldRenderRightPaneFullscreen(120, true), false);
+  assert.equal(shouldRenderRightPaneFullscreen(80, false), false);
 });
 
 test("motion: 256 unique octants, 20 presets, adaptive pacing, shimmer & icons", () => {

@@ -30,21 +30,28 @@ import {
   togglePlanBuildMode,
   type AgyEffort,
   type AgyMode,
+  type AgySessionOptions,
 } from "./core/agy-bridge.ts";
 import {
   checkAgyBinaryAvailable,
+  fetchAgyAgents,
   fetchAgyConversations,
   fetchAgyMcpServers,
   fetchAgyModels,
+  fetchAgyPlugins,
+  fetchAgyServerStatus,
   fetchAgyUsage,
   formatElapsedDuration,
   formatRelativeToolPath,
   normalizeBaseModels,
   scanWorkspaceFiles,
   toggleAgyMcpServer,
+  type AgyAgentItem,
   type AgyConversationItem,
   type AgyMcpItem,
   type AgyModelItem,
+  type AgyPluginItem,
+  type AgyServerStatus,
   type AgyUsageGroup,
 } from "./core/agy-control.ts";
 import {
@@ -104,6 +111,7 @@ import {
   getPromptHorizontalPadding,
   resolveDiffViewMode,
   shouldAutoShowSidebar,
+  shouldRenderRightPaneFullscreen,
   type DiffViewMode,
 } from "./core/layout.ts";
 import { parseMarkdown } from "./core/markdown-parser.ts";
@@ -115,6 +123,7 @@ import {
   computeBottomBarLayout,
   computeFindBarLayout,
   computePlanBarLayout,
+  computeSessionTabBarLayout,
   hitTestAutocomplete,
   hitTestBottomBar,
   hitTestFindBar,
@@ -123,16 +132,20 @@ import {
   hitTestPermissionDock,
   hitTestPlanBar,
   hitTestPromptFooter,
+  hitTestSessionTabBar,
   hitTestSidebar,
   hitTestTranscriptScrollbar,
   isMouseEscapeChunk,
   parseSgrMouseInput,
+  sameSessionTabTarget,
   sameSidebarHoverTarget,
   type BottomBarTargetKind,
   type ElementRect,
   type FindBarTargetKind,
   type MouseEvent,
   type PlanBarTargetKind,
+  type SessionTabBarTarget,
+  type SessionTabItem,
   type SidebarHoverTarget,
 } from "./core/mouse.ts";
 import { dispatchAttentionNotification } from "./core/notifications.ts";
@@ -159,7 +172,13 @@ import path from "node:path";
 import { AgyLogo } from "./components/AgyLogo.tsx";
 import { AutocompletePopover } from "./components/AutocompletePopover.tsx";
 import { DiffViewer } from "./components/DiffViewer.tsx";
-import { PreviewModal, ShortcutsModal, computePreviewExpandSpan } from "./components/InfoModals.tsx";
+import {
+  PreviewModal,
+  ShortcutsModal,
+  computePreviewExpandSpan,
+  computePreviewMaxVisible,
+  computeShortcutsMaxScroll,
+} from "./components/InfoModals.tsx";
 import { MarkdownView, renderHighlightedSegments } from "./components/MarkdownView.tsx";
 import { ToastNotification } from "./components/Overlays.tsx";
 import { PermissionDock } from "./components/PermissionDock.tsx";
@@ -169,6 +188,8 @@ import {
   type PromptFooterTarget,
 } from "./components/PromptBox.tsx";
 import { ModalPicker, computePickerWindow, type PickerOption } from "./components/Selectors.tsx";
+import { SessionTabBar } from "./components/SessionTabBar.tsx";
+import { APP_VERSION } from "./core/version.ts";
 import {
   Sidebar,
   type ActiveRightPane,
@@ -197,10 +218,16 @@ export interface AppProps {
   initialSpinnerPreset?: string;
   resumeConversationId?: string;
   continueRecent?: boolean;
+  agent?: string;
+  addDirs?: string[];
+  project?: string;
+  serverMode?: AgySessionOptions["serverMode"];
   disableAcp?: boolean;
   disableControlPlane?: boolean;
   sandbox?: boolean;
   dangerouslySkipPermissions?: boolean;
+  onAltScreenChange?: (active: boolean) => void;
+  onRegisterCleanup?: (cleanup: () => void) => void;
   customThemes?: Record<string, CustomThemeDefinition>;
   customSnippets?: CustomSnippet[];
   slotRegistry?: SlotRegistry;
@@ -216,9 +243,11 @@ export interface AppProps {
   updateCheckProvider?: () => Promise<UpdateCheckResult>;
   mcpListProvider?: () => Promise<AgyMcpItem[]>;
   mcpToggleProvider?: (name: string, enable: boolean) => Promise<{ ok: boolean; error?: string }>;
+  conversationsProvider?: () => Promise<AgyConversationItem[]>;
+  agentsProvider?: () => Promise<AgyAgentItem[]>;
+  pluginsProvider?: () => Promise<AgyPluginItem[]>;
+  serverStatusProvider?: () => Promise<AgyServerStatus>;
 }
-
-const APP_VERSION = "0.3.5";
 
 type ModalKind =
   | "none"
@@ -331,6 +360,9 @@ const BUILTIN_SLASH_COMMANDS: SlashCommandEntry[] = [
   { name: "/animations", description: "Toggle animations / reduced motion" },
   { name: "/git", description: "Refresh Git branch & dirty status" },
   { name: "/mcp", description: "View & connect/disconnect MCP servers" },
+  { name: "/agents", description: "List available AGY agents" },
+  { name: "/plugins", description: "List installed AGY plugins & status" },
+  { name: "/server", description: "Check shared local AGY CLI server status" },
   { name: "/doctor", description: "Run environment, ACP, MCP & terminal diagnostics" },
   { name: "/keys", description: "Open categorized keyboard & mouse shortcuts (F1)" },
   { name: "/mini", description: "Toggle Mini Split-Footer / Fullscreen" },
@@ -361,10 +393,16 @@ export function App({
   initialSpinnerPreset = DEFAULT_CONFIG.spinnerPreset,
   resumeConversationId,
   continueRecent = false,
+  agent,
+  addDirs,
+  project,
+  serverMode,
   disableAcp = false,
   disableControlPlane = false,
   sandbox = false,
   dangerouslySkipPermissions = false,
+  onAltScreenChange,
+  onRegisterCleanup,
   customThemes = {},
   customSnippets,
   slotRegistry,
@@ -380,6 +418,10 @@ export function App({
   updateCheckProvider,
   mcpListProvider,
   mcpToggleProvider,
+  conversationsProvider,
+  agentsProvider,
+  pluginsProvider,
+  serverStatusProvider,
 }: AppProps) {
   const { exit } = useApp();
   const { stdout } = useStdout();
@@ -469,6 +511,7 @@ export function App({
   const [toolTimerTick, setToolTimerTick] = useState(0);
   const transcriptViewportRef = useRef<DOMElement | null>(null);
   const transcriptContentRef = useRef<DOMElement | null>(null);
+  const liveThinkingRef = useRef<DOMElement | null>(null);
   const promptBoxRef = useRef<DOMElement | null>(null);
   const permDockRef = useRef<DOMElement | null>(null);
   const autocompleteRef = useRef<DOMElement | null>(null);
@@ -478,6 +521,7 @@ export function App({
   const preflightBannerRef = useRef<DOMElement | null>(null);
   const modalDialogRef = useRef<DOMElement | null>(null);
   const toastRef = useRef<DOMElement | null>(null);
+  const sessionTabBarRef = useRef<DOMElement | null>(null);
   const sidebarRef = useRef<DOMElement | null>(null);
   const jumpBottomRef = useRef<DOMElement | null>(null);
   const scrollbarRef = useRef<DOMElement | null>(null);
@@ -498,6 +542,7 @@ export function App({
     planBarRect: ElementRect | null;
     findRect: ElementRect | null;
     preflightRect: ElementRect | null;
+    sessionTabBarRect: ElementRect | null;
     jumpBottomRect: ElementRect | null;
     scrollbarRect: ElementRect | null;
     bottomBarRect: ElementRect | null;
@@ -521,6 +566,7 @@ export function App({
     planBarRect: null,
     findRect: null,
     preflightRect: null,
+    sessionTabBarRect: null,
     jumpBottomRect: null,
     scrollbarRect: null,
     bottomBarRect: null,
@@ -557,6 +603,9 @@ export function App({
   const [usageGroups, setUsageGroups] = useState<AgyUsageGroup[]>([]);
   const [usageHistory, setUsageHistory] = useState<number[]>([0.75, 0.72, 0.68, 0.64, 0.61, 0.58]);
   const [mcpServers, setMcpServers] = useState<AgyMcpItem[]>([]);
+  const [agentsList, setAgentsList] = useState<AgyAgentItem[]>([]);
+  const [pluginsList, setPluginsList] = useState<AgyPluginItem[]>([]);
+  const [serverStatus, setServerStatus] = useState<AgyServerStatus | null>(null);
   const [mcpTogglingName, setMcpTogglingName] = useState<string | null>(null);
   const mcpTogglingRef = useRef<string | null>(null);
   const [conversations, setConversations] = useState<AgyConversationItem[]>([]);
@@ -612,6 +661,10 @@ export function App({
   const hoveredFindTargetRef = useRef<FindBarTargetKind | null>(null);
   const [hoveredBottomTarget, setHoveredBottomTarget] = useState<BottomBarTargetKind | null>(null);
   const hoveredBottomTargetRef = useRef<BottomBarTargetKind | null>(null);
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(resumeConversationId ?? null);
+  const [sessionTabScroll, setSessionTabScroll] = useState(0);
+  const [hoveredSessionTab, setHoveredSessionTab] = useState<SessionTabBarTarget | null>(null);
+  const hoveredSessionTabRef = useRef<SessionTabBarTarget | null>(null);
 
   const setHoverTarget = (next: SidebarHoverTarget | null) => {
     if (!sameSidebarHoverTarget(hoveredSidebarRef.current, next)) {
@@ -703,6 +756,12 @@ export function App({
       setHoveredBottomTarget(next);
     }
   };
+  const setSessionTabHovered = (next: SessionTabBarTarget | null) => {
+    if (!sameSessionTabTarget(hoveredSessionTabRef.current, next)) {
+      hoveredSessionTabRef.current = next;
+      setHoveredSessionTab(next);
+    }
+  };
   const clearAllHoverStates = () => {
     setHoverTarget(null);
     setFooterHoverTarget(null);
@@ -723,12 +782,23 @@ export function App({
     setThinkingIdHovered(null);
     setFindTargetHovered(null);
     setBottomTargetHovered(null);
+    setSessionTabHovered(null);
   };
 
-  // Toast
+  // Toast (+ hover-paused queue for pendingCount per PRD FR-05)
   const [toast, setToast] = useState<{ title?: string; message: string } | null>({
     message: `${mono ? "OK" : ICONS.connected} Theme: ${initialThemeName} (${initialThemeMode}) ${mono ? "-" : "\u00b7"} agy v1.6.4`,
   });
+  const activeToastRef = useRef<{ title?: string; message: string } | null>(null);
+  activeToastRef.current = toast;
+  const [toastQueue, setToastQueue] = useState<Array<{ title?: string; message: string }>>([]);
+  const toastQueueRef = useRef<Array<{ title?: string; message: string }>>([]);
+  toastQueueRef.current = toastQueue;
+  const sessionEpochRef = useRef(0);
+  const prevMiniModeRef = useRef(initialMini);
+  const appEnteredAltScreenRef = useRef(false);
+  const onAltScreenChangeRef = useRef(onAltScreenChange);
+  onAltScreenChangeRef.current = onAltScreenChange;
 
   const acpRef = useRef<AgyAcpClient | null>(null);
   const acpReadyRef = useRef(false);
@@ -800,26 +870,48 @@ export function App({
     activeShellChildrenRef.current.clear();
   };
 
+  const cleanupRuntime = () => {
+    unmountedRef.current = true;
+    intentionalCloseRef.current = true;
+    if (reconnectTimerRef.current) {
+      clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+    if (reasoningFlushTimerRef.current) {
+      clearTimeout(reasoningFlushTimerRef.current);
+      reasoningFlushTimerRef.current = null;
+    }
+    if (assistantFlushTimerRef.current) {
+      clearTimeout(assistantFlushTimerRef.current);
+      assistantFlushTimerRef.current = null;
+    }
+    if (titleShimmerTimerRef.current) {
+      clearTimeout(titleShimmerTimerRef.current);
+      titleShimmerTimerRef.current = null;
+    }
+    turnCancelledRef.current = true;
+    abortRef.current?.abort();
+    terminateShellChildren();
+    acpRef.current?.close();
+    acpRef.current = null;
+    acpReadyRef.current = false;
+    if (appEnteredAltScreenRef.current && (stdout as Partial<NodeJS.WriteStream>).isTTY) {
+      stdout.write("\x1b[?1049l");
+      appEnteredAltScreenRef.current = false;
+      onAltScreenChangeRef.current?.(false);
+    }
+  };
+  const cleanupRuntimeRef = useRef(cleanupRuntime);
+  cleanupRuntimeRef.current = cleanupRuntime;
+
+  useEffect(() => {
+    onRegisterCleanup?.(() => cleanupRuntimeRef.current());
+  }, [onRegisterCleanup]);
+
   useEffect(() => {
     unmountedRef.current = false;
     return () => {
-      unmountedRef.current = true;
-      intentionalCloseRef.current = true;
-      if (reconnectTimerRef.current) {
-        clearTimeout(reconnectTimerRef.current);
-        reconnectTimerRef.current = null;
-      }
-      if (reasoningFlushTimerRef.current) {
-        clearTimeout(reasoningFlushTimerRef.current);
-        reasoningFlushTimerRef.current = null;
-      }
-      if (assistantFlushTimerRef.current) {
-        clearTimeout(assistantFlushTimerRef.current);
-        assistantFlushTimerRef.current = null;
-      }
-      turnCancelledRef.current = true;
-      abortRef.current?.abort();
-      terminateShellChildren();
+      cleanupRuntimeRef.current();
     };
   }, []);
 
@@ -840,7 +932,26 @@ export function App({
 
   const showNotice = (message: string, title?: string) => {
     if (unmountedRef.current) return;
-    setToast({ title, message: monoRef.current ? monoSanitize(message) : message });
+    const nextItem = { title, message: monoRef.current ? monoSanitize(message) : message };
+    if (hoveredToastRef.current && activeToastRef.current) {
+      const nextQueue = [...toastQueueRef.current.slice(-4), nextItem];
+      toastQueueRef.current = nextQueue;
+      setToastQueue(nextQueue);
+      return;
+    }
+    setToast(nextItem);
+  };
+
+  const dismissActiveToast = () => {
+    setToastHovered(false);
+    if (toastQueueRef.current.length > 0) {
+      const [next, ...rest] = toastQueueRef.current;
+      toastQueueRef.current = rest;
+      setToastQueue(rest);
+      setToast(next);
+    } else {
+      setToast(null);
+    }
   };
 
   const triggerTitleShimmer = (durationMs = 2400) => {
@@ -1125,6 +1236,23 @@ export function App({
     };
   }, [stdout]);
 
+  // Runtime `/mini` alt-screen transition so toggling to Mini restores native scrollback in a real TTY
+  useEffect(() => {
+    if (prevMiniModeRef.current === miniMode) return;
+    prevMiniModeRef.current = miniMode;
+    const tty = stdout as Partial<NodeJS.WriteStream>;
+    if (!tty.isTTY) return;
+    if (miniMode) {
+      stdout.write("\x1b[?1049l");
+      appEnteredAltScreenRef.current = false;
+      onAltScreenChangeRef.current?.(false);
+    } else {
+      stdout.write("\x1b[?1049h\x1b[H");
+      appEnteredAltScreenRef.current = true;
+      onAltScreenChangeRef.current?.(true);
+    }
+  }, [miniMode, stdout]);
+
   // SGR 1006 mouse tracking lifecycle (Fullscreen only — preserves --mini native scrollback & /mouse off)
   useEffect(() => {
     const tty = stdout as Partial<NodeJS.WriteStream>;
@@ -1139,14 +1267,23 @@ export function App({
     };
   }, [miniMode, mouseEnabled, stdout]);
 
-  // Toast auto-dismiss (5s, hover-to-pause)
+  // Toast auto-dismiss (5s, hover-to-pause; drains queued toasts when active dismisses)
   useEffect(() => {
     if (!toast) {
       setToastHovered(false);
       return;
     }
     if (hoveredToast) return;
-    const t = setTimeout(() => setToast(null), 5000);
+    const t = setTimeout(() => {
+      if (toastQueueRef.current.length > 0) {
+        const [next, ...rest] = toastQueueRef.current;
+        toastQueueRef.current = rest;
+        setToastQueue(rest);
+        setToast(next);
+      } else {
+        setToast(null);
+      }
+    }, 5000);
     return () => clearTimeout(t);
   }, [toast, hoveredToast]);
 
@@ -1156,6 +1293,26 @@ export function App({
     if (mcpListProvider) {
       void mcpListProvider().then((list) => {
         if (!cancelled && !unmountedRef.current) setMcpServers(list);
+      });
+    }
+    if (conversationsProvider) {
+      void conversationsProvider().then((list) => {
+        if (!cancelled && !unmountedRef.current) setConversations(list);
+      });
+    }
+    if (agentsProvider) {
+      void agentsProvider().then((list) => {
+        if (!cancelled && !unmountedRef.current) setAgentsList(list);
+      });
+    }
+    if (pluginsProvider) {
+      void pluginsProvider().then((list) => {
+        if (!cancelled && !unmountedRef.current) setPluginsList(list);
+      });
+    }
+    if (serverStatusProvider) {
+      void serverStatusProvider().then((status) => {
+        if (!cancelled && !unmountedRef.current) setServerStatus(status);
       });
     }
     if (disableControlPlane) {
@@ -1182,14 +1339,31 @@ export function App({
         if (!cancelled) setMcpServers(list);
       });
     }
-    void fetchAgyConversations().then((list) => {
-      if (!cancelled) setConversations(list);
-    });
+    if (!agentsProvider) {
+      void fetchAgyAgents().then((list) => {
+        if (!cancelled) setAgentsList(list);
+      });
+    }
+    if (!pluginsProvider) {
+      void fetchAgyPlugins().then((list) => {
+        if (!cancelled) setPluginsList(list);
+      });
+    }
+    if (!serverStatusProvider) {
+      void fetchAgyServerStatus().then((status) => {
+        if (!cancelled) setServerStatus(status);
+      });
+    }
+    if (!conversationsProvider) {
+      void fetchAgyConversations().then((list) => {
+        if (!cancelled) setConversations(list);
+      });
+    }
 
     return () => {
       cancelled = true;
     };
-  }, [disableControlPlane, mcpListProvider]);
+  }, [disableControlPlane, mcpListProvider, conversationsProvider, agentsProvider, pluginsProvider, serverStatusProvider]);
 
   // Preflight check: verify `agy` binary is available on PATH
   useEffect(() => {
@@ -1298,13 +1472,19 @@ export function App({
       setTransportLabel("acp (connecting)");
     }
 
+    const acpSessionOptions: AgySessionOptions = {
+      agent,
+      addDirs,
+      project,
+      serverMode,
+      sandbox,
+      dangerouslySkipPermissions,
+      ...acpClientOptions?.sessionOptions,
+    };
     const client = new AgyAcpClient({
-      sessionOptions: {
-        sandbox,
-        dangerouslySkipPermissions,
-      },
       cwd: process.cwd(),
       ...acpClientOptions,
+      sessionOptions: acpSessionOptions,
     });
     acpRef.current = client;
 
@@ -1519,6 +1699,8 @@ export function App({
   };
   connectAcpSessionRef.current = connectAcpSession;
 
+  const addDirsKey = (addDirs ?? []).join("\0");
+
   useEffect(() => {
     if (disableAcp) return;
     connectAcpSession();
@@ -1537,7 +1719,17 @@ export function App({
       acpRef.current = null;
       acpReadyRef.current = false;
     };
-  }, [disableAcp, sandbox, dangerouslySkipPermissions, resumeConversationId, continueRecent]);
+  }, [
+    disableAcp,
+    agent,
+    addDirsKey,
+    project,
+    serverMode,
+    sandbox,
+    dangerouslySkipPermissions,
+    resumeConversationId,
+    continueRecent,
+  ]);
 
   // Resolved themes (35+ built-in + custom JSON)
   const theme = useMemo(
@@ -1572,12 +1764,68 @@ export function App({
   const displayedEffort = supportsEffort ? effort : "";
 
   const diffMode = resolveDiffViewMode(size.cols, diffPref);
-  const showSidebar =
+  const rawShowSidebar =
     !miniMode &&
     (messages.length > 0 || sidebarPref === "show" || rightPaneMode !== "sidebar") &&
     shouldAutoShowSidebar(size.cols, 0, sidebarPref, false);
-  const sidebarWidth = clampSidebarWidth(LAYOUT.SIDEBAR_DEFAULT_WIDTH, size.cols);
-  const mainWidth = showSidebar ? Math.max(24, size.cols - sidebarWidth) : size.cols;
+  // Yield fullscreen right pane when an interactive permission prompt needs user input below 108 cols
+  const showSidebar =
+    rawShowSidebar && !(activePermission && size.cols < LAYOUT.PANEL_INLINE_THRESHOLD);
+  const rightPaneFullscreen = shouldRenderRightPaneFullscreen(size.cols, showSidebar);
+  const rawSidebarWidth = rightPaneFullscreen
+    ? size.cols
+    : clampSidebarWidth(LAYOUT.SIDEBAR_DEFAULT_WIDTH, size.cols);
+  const sidebarWidth = rightPaneFullscreen
+    ? size.cols
+    : Math.min(rawSidebarWidth, Math.max(1, size.cols - 1));
+  const mainWidth = rightPaneFullscreen
+    ? 0
+    : showSidebar
+      ? Math.max(1, size.cols - sidebarWidth)
+      : size.cols;
+
+  const sessionTabs = useMemo<SessionTabItem[]>(() => {
+    const out: SessionTabItem[] = [];
+    const seen = new Set<string>(["__current__"]);
+    out.push({
+      id: "__current__",
+      title:
+        !activeSessionId && messages.length > 0 && sessionTitle !== "AGY Session"
+          ? sessionTitle
+          : "New session",
+      active: !activeSessionId,
+    });
+    if (activeSessionId && !conversations.some((c) => c.id === activeSessionId)) {
+      seen.add(activeSessionId);
+      out.push({
+        id: activeSessionId,
+        title: sessionTitle !== "AGY Session" ? sessionTitle : activeSessionId.slice(0, 8),
+        active: true,
+      });
+    }
+    for (const conv of conversations) {
+      if (seen.has(conv.id)) continue;
+      seen.add(conv.id);
+      out.push({
+        id: conv.id,
+        title: conv.title || conv.id.slice(0, 8),
+        active: conv.id === activeSessionId,
+      });
+    }
+    return out;
+  }, [activeSessionId, conversations, messages.length, sessionTitle]);
+
+  const sessionTabBarLayout = useMemo(
+    () =>
+      computeSessionTabBarLayout({
+        cols: size.cols,
+        padX: size.cols < 44 ? 1 : 2,
+        tabs: sessionTabs,
+        scrollOffset: sessionTabScroll,
+        mono,
+      }),
+    [size.cols, sessionTabs, sessionTabScroll, mono],
+  );
 
   const badge = dangerouslySkipPermissions
     ? { label: AGY_FLAG_BADGES.skipPermissions.label, color: theme.hue.red["400"] as string }
@@ -2074,10 +2322,7 @@ export function App({
     const cmdLower = cmd.toLowerCase();
 
     if (cmd === "/quit" || cmd === "/exit") {
-      turnCancelledRef.current = true;
-      abortRef.current?.abort();
-      terminateShellChildren();
-      acpRef.current?.close();
+      cleanupRuntimeRef.current();
       exit();
       return true;
     }
@@ -2245,47 +2490,7 @@ export function App({
       return true;
     }
     if (cmd === "/new") {
-      turnCancelledRef.current = true;
-      abortRef.current?.abort();
-      if (acpPromptInFlightRef.current) {
-        acpRef.current?.cancel();
-      }
-      setMessages([]);
-      setModifiedFiles([]);
-      setExpandedDiffIds(new Set());
-      setPlanReady(false);
-      setPlanBarTargetHovered(null);
-      setContextUsed(0);
-      setContextSize(0);
-      clearStreamingTimers();
-      reasoningChipShownRef.current = false;
-      setStreamingAssistant("");
-      setStreamingReasoning("");
-      streamingAssistantRef.current = "";
-      streamingReasoningRef.current = "";
-      setActivePermission(null);
-      setSessionTitle("AGY Session");
-      setTranscriptScroll(0);
-      setHasUnreadBelow(false);
-      prevContentHeightRef.current = 0;
-      setStaticEpoch((prev) => prev + 1);
-      fallbackConvIdRef.current = undefined;
-      activeAcpSessionIdRef.current = undefined;
-      if (!disableAcp && acpRef.current && acpReadyRef.current) {
-        try {
-          const sess = await acpRef.current.newSession();
-          if (sess.sessionId) activeAcpSessionIdRef.current = sess.sessionId;
-          await applySessionSettingsToAcp(acpRef.current);
-          showNotice("Started new ACP session");
-        } catch (err) {
-          showNotice(
-            err instanceof Error ? `New session error: ${err.message}` : "Failed to start new session",
-            "Session",
-          );
-        }
-      } else {
-        showNotice("Started new session");
-      }
+      await startNewSession();
       return true;
     }
     if (cmd === "/reconnect") {
@@ -2347,6 +2552,10 @@ export function App({
       return true;
     }
     if (cmd === "/find") {
+      if (messages.length === 0 && !showSidebar) {
+        showNotice("No messages to search yet", "Find");
+        return true;
+      }
       if (arg) {
         setFindActive(true);
         setFindQuery(arg);
@@ -2449,10 +2658,79 @@ export function App({
       openModal("mcp");
       return true;
     }
+    if (cmd === "/agents") {
+      let list = agentsList;
+      if (!disableControlPlane || agentsProvider) {
+        const fn = agentsProvider ?? fetchAgyAgents;
+        list = await fn();
+        if (!unmountedRef.current) setAgentsList(list);
+      }
+      const header = `AGY Agents (${list.length})${agent ? ` | active: ${agent}` : ""}`;
+      const body =
+        list.length === 0
+          ? "  No custom agents found (run `agy agents` to verify)"
+          : list
+              .slice(0, 20)
+              .map((a) => `  - ${a.name}${a.source ? ` [${a.source}]` : ""}${a.description ? `: ${a.description}` : ""}`)
+              .join("\n");
+      pushMessage({ role: "system", text: `${header}\n${body}` });
+      return true;
+    }
+    if (cmd === "/plugins") {
+      let list = pluginsList;
+      if (!disableControlPlane || pluginsProvider) {
+        const fn = pluginsProvider ?? fetchAgyPlugins;
+        list = await fn();
+        if (!unmountedRef.current) setPluginsList(list);
+      }
+      const enabledCount = list.filter((p) => p.enabled).length;
+      const header = `AGY Plugins (${enabledCount}/${list.length} enabled)`;
+      const body =
+        list.length === 0
+          ? "  No plugins installed"
+          : list
+              .slice(0, 25)
+              .map(
+                (p) =>
+                  `  - ${p.name} (${p.enabled ? "enabled" : "disabled"}${p.version ? `, ${p.version}` : ""})${p.components ? ` — ${p.components}` : ""}`,
+              )
+              .join("\n");
+      pushMessage({ role: "system", text: `${header}\n${body}` });
+      return true;
+    }
+    if (cmd === "/server") {
+      let status = serverStatus;
+      if (!disableControlPlane || serverStatusProvider) {
+        const fn = serverStatusProvider ?? fetchAgyServerStatus;
+        status = await fn();
+        if (!unmountedRef.current) setServerStatus(status);
+      }
+      const parts = [status ? status.rawStatus || status.status : "unknown"];
+      if (status?.pid !== undefined) parts.push(`pid ${status.pid}`);
+      if (status?.activeTurns !== undefined) parts.push(`${status.activeTurns} active turns`);
+      if (status?.skew) parts.push(`skew: ${status.skew}`);
+      if (serverMode) parts.push(`session flag: ${serverMode === "attach" ? "--server" : serverMode === "embedded" ? "--no-server" : serverMode}`);
+      pushMessage({ role: "system", text: `AGY Shared Server: ${parts.join(" | ")}` });
+      return true;
+    }
     if (cmd === "/doctor") {
       const checkFn = preflightCheck ?? (() => checkAgyBinaryAvailable(acpClientOptions?.command ?? "agy"));
-      const agyRes = await checkFn();
+      const shouldFetchAgents = !disableControlPlane || Boolean(agentsProvider);
+      const shouldFetchPlugins = !disableControlPlane || Boolean(pluginsProvider);
+      const shouldFetchServer = !disableControlPlane || Boolean(serverStatusProvider);
+      const [agyRes, freshAgents, freshPlugins, freshServer] = await Promise.all([
+        checkFn(),
+        shouldFetchAgents ? (agentsProvider ?? fetchAgyAgents)() : Promise.resolve(agentsList),
+        shouldFetchPlugins ? (pluginsProvider ?? fetchAgyPlugins)() : Promise.resolve(pluginsList),
+        shouldFetchServer ? (serverStatusProvider ?? fetchAgyServerStatus)() : Promise.resolve(serverStatus),
+      ]);
+      if (!unmountedRef.current) {
+        if (shouldFetchAgents) setAgentsList(freshAgents);
+        if (shouldFetchPlugins) setPluginsList(freshPlugins);
+        if (shouldFetchServer) setServerStatus(freshServer);
+      }
       const enabledMcp = mcpServers.filter((m) => m.status === "enabled").length;
+      const enabledPlugins = freshPlugins.filter((p) => p.enabled).length;
       const report = formatDoctorReport({
         appVersion: APP_VERSION,
         agyAvailable: agyRes.available,
@@ -2462,6 +2740,11 @@ export function App({
         acpLatencyMs: acpLatencyMsRef.current,
         mcpEnabledCount: enabledMcp,
         mcpTotalCount: mcpServers.length,
+        pluginsEnabledCount: shouldFetchPlugins || freshPlugins.length > 0 ? enabledPlugins : undefined,
+        pluginsTotalCount: shouldFetchPlugins || freshPlugins.length > 0 ? freshPlugins.length : undefined,
+        agentsCount: shouldFetchAgents || freshAgents.length > 0 ? freshAgents.length : undefined,
+        activeAgent: agent,
+        serverStatus: freshServer,
         terminalCols: size.cols,
         terminalRows: size.rows,
         mouseEnabled,
@@ -2529,6 +2812,7 @@ export function App({
       setMessages([]);
       setModifiedFiles([]);
       setExpandedDiffIds(new Set());
+      closeFindBar();
       setPlanReady(false);
       setPlanBarTargetHovered(null);
       setTranscriptScroll(0);
@@ -2541,7 +2825,7 @@ export function App({
     if (cmd === "/help") {
       pushMessage({
         role: "system",
-        text: "Commands: /new /reconnect /model /effort /theme /dark /light /mode /sessions /copy [code [N]] /find /export /edit /paste /expand [all|collapse] /pane /shell /diff /thinking /mouse /sound /animations /git /doctor /keys /mini /mono /clear /exit | Keys: F1 shortcuts, Ctrl+F find, Ctrl+R history, Ctrl+G editor, Ctrl+Z/Y undo/redo, Ctrl+Up/Down turns, Alt+Up pop queue, Ctrl+O thinking, Ctrl+P palette, Ctrl+C quit",
+        text: "Commands: /new /reconnect /plan /build /mcp /agents /plugins /server /model /effort /theme /dark /light /mode /sessions /copy [code [N]] /find /export /edit /paste /expand [all|collapse] /pane /shell /diff /thinking /mouse /sound /animations /git /doctor /keys /mini /mono /clear /exit | Keys: Tab Plan/Build, F1 shortcuts, Ctrl+F find, Ctrl+R history, Ctrl+G editor, Ctrl+Z/Y undo/redo, Ctrl+Up/Down turns, Alt+Up pop queue, Ctrl+O thinking, Ctrl+P palette, Ctrl+C quit",
       });
       return true;
     }
@@ -2559,13 +2843,83 @@ export function App({
     return false;
   };
 
+  const startNewSession = async () => {
+    sessionEpochRef.current += 1;
+    turnCancelledRef.current = true;
+    isBusyRef.current = false;
+    setIsBusy(false);
+    abortRef.current?.abort();
+    if (acpPromptInFlightRef.current) {
+      acpRef.current?.cancel();
+    }
+    setMessages([]);
+    setModifiedFiles([]);
+    setExpandedDiffIds(new Set());
+    queuedPromptsRef.current = [];
+    setQueuedPrompts([]);
+    closeFindBar();
+    setPlanReady(false);
+    setPlanBarTargetHovered(null);
+    setContextUsed(0);
+    setContextSize(0);
+    clearStreamingTimers();
+    reasoningChipShownRef.current = false;
+    setStreamingAssistant("");
+    setStreamingReasoning("");
+    streamingAssistantRef.current = "";
+    streamingReasoningRef.current = "";
+    setActivePermission(null);
+    setSessionTitle("AGY Session");
+    setActiveSessionId(null);
+    setSessionTabScroll(0);
+    if (rightPaneFullscreen) {
+      setShellFocused(false);
+      setSidebarPref("hide");
+    }
+    setTranscriptScroll(0);
+    setHasUnreadBelow(false);
+    prevContentHeightRef.current = 0;
+    setStaticEpoch((prev) => prev + 1);
+    fallbackConvIdRef.current = undefined;
+    activeAcpSessionIdRef.current = undefined;
+    if (conversationsProvider) {
+      void conversationsProvider().then((list) => {
+        if (!unmountedRef.current) setConversations(list);
+      });
+    } else if (!disableControlPlane) {
+      void fetchAgyConversations().then((list) => {
+        if (!unmountedRef.current) setConversations(list);
+      });
+    }
+    if (!disableAcp && acpRef.current && acpReadyRef.current) {
+      try {
+        const sess = await acpRef.current.newSession();
+        if (sess.sessionId) activeAcpSessionIdRef.current = sess.sessionId;
+        await applySessionSettingsToAcp(acpRef.current);
+        showNotice("Started new ACP session");
+      } catch (err) {
+        showNotice(
+          err instanceof Error ? `New session error: ${err.message}` : "Failed to start new session",
+          "Session",
+        );
+      }
+    } else {
+      showNotice("Started new session");
+    }
+  };
+
   const resumeConversation = (id: string, title?: string) => {
     const label = (title ?? id).slice(0, 32);
+    if (rightPaneFullscreen) {
+      setShellFocused(false);
+      setSidebarPref("hide");
+    }
     if (acpRef.current && acpReadyRef.current) {
       void acpRef.current
         .resumeSession(id)
         .then(() => {
           activeAcpSessionIdRef.current = id;
+          setActiveSessionId(id);
           setSessionTitle(label);
           triggerTitleShimmer(1800);
           pushMessage({ role: "divider", text: `Resumed session: ${label}` });
@@ -2575,6 +2929,7 @@ export function App({
     } else {
       fallbackConvIdRef.current = id;
       activeAcpSessionIdRef.current = id;
+      setActiveSessionId(id);
       setSessionTitle(label);
       pushMessage({ role: "divider", text: `Resumed session: ${label}` });
       showNotice(`Session set: ${id.slice(0, 8)} (stream-json)`);
@@ -2601,6 +2956,7 @@ export function App({
     }
 
     turnCancelledRef.current = false;
+    const turnEpoch = sessionEpochRef.current;
     acpTurnHadOutputRef.current = false;
     clearStreamingTimers();
     reasoningChipShownRef.current = false;
@@ -2617,6 +2973,7 @@ export function App({
     setStreamingReasoning("");
 
     const finishTurn = () => {
+      if (turnEpoch !== sessionEpochRef.current) return;
       isBusyRef.current = false;
       if (!unmountedRef.current) {
         setIsBusy(false);
@@ -2630,7 +2987,7 @@ export function App({
         queuedPromptsRef.current = rest;
         setQueuedPrompts(rest);
         setTimeout(() => {
-          if (!unmountedRef.current && !isBusyRef.current) {
+          if (!unmountedRef.current && !isBusyRef.current && turnEpoch === sessionEpochRef.current) {
             void submitPromptTextRef.current(nextPrompt);
           }
         }, 0);
@@ -2642,6 +2999,7 @@ export function App({
       acpPromptInFlightRef.current = true;
       try {
         const stopReason = await acpRef.current.prompt(trimmed);
+        if (turnEpoch !== sessionEpochRef.current) return;
         flushStreamingBuffers();
         const normalizedStop = stopReason.trim().toLowerCase();
         const wasCancelled =
@@ -2656,6 +3014,7 @@ export function App({
         finishTurn();
         return;
       } catch (err) {
+        if (turnEpoch !== sessionEpochRef.current) return;
         flushStreamingBuffers();
         const msg = err instanceof Error ? err.message : String(err);
         if (turnCancelledRef.current || unmountedRef.current) {
@@ -2698,13 +3057,17 @@ export function App({
           mode: agyModeRef.current,
           model: modelIdRef.current,
           effort: effortRef.current,
+          agent,
+          addDirs,
+          project,
+          serverMode,
           continueRecent: continueRecent && !fallbackConvIdRef.current,
           conversationId: fallbackConvIdRef.current ?? resumeConversationId,
           sandbox,
           dangerouslySkipPermissions,
         },
         (event) => {
-          if (unmountedRef.current) return;
+          if (unmountedRef.current || turnEpoch !== sessionEpochRef.current) return;
           if (event.type === "session_init") {
             fallbackConvIdRef.current = event.conversationId;
           } else if (event.type === "text_delta") {
@@ -2896,9 +3259,9 @@ export function App({
     const isHomeNow =
       messages.length === 0 && !isBusy && !streamingAssistant && !streamingReasoning && !showSidebar;
     const padXNow = size.cols < 44 ? 1 : 2;
-    const composerWidthNow = Math.max(20, mainWidth - padXNow * 2);
+    const composerWidthNow = Math.max(4, Math.min(mainWidth, mainWidth - padXNow * 2));
     const homePromptWidth = Math.max(
-      18,
+      8,
       Math.min(LAYOUT.HOME_PROMPT_MAX_WIDTH, size.cols - (size.cols < 44 ? 2 : 6)),
     );
     const footerAreaRows = 1; // home.footer line at bottom
@@ -2916,28 +3279,35 @@ export function App({
       setToastHovered(false);
       setPreflightDismissHovered(false);
       setQueueChipHovered(false);
+      setPlanBarTargetHovered(null);
       setJumpBottomHovered(false);
       setScrollbarHovered(false);
       setThinkingIdHovered(null);
       setFindTargetHovered(null);
       setBottomTargetHovered(null);
+      setSessionTabHovered(null);
 
       const modalRect = getLiveRect(modalDialogRef, layoutMetricsRef.current.modalRect);
 
       if (modal === "keys" || modal === "preview") {
         const previewLinesCount = previewModalState?.lines.length ?? 0;
-        const previewMaxVisible = Math.max(6, Math.min(20, size.rows - 11));
+        const previewMaxVisible = computePreviewMaxVisible(
+          size.rows,
+          Boolean(previewModalState?.subtitle),
+          mono,
+        );
         const previewMaxStart = Math.max(0, previewLinesCount - previewMaxVisible);
         const previewStart = Math.max(
           0,
           Math.min(previewMaxStart, previewModalState?.scrollOffset ?? 0),
         );
         const previewVisibleLen = Math.max(0, Math.min(previewMaxVisible, previewLinesCount - previewStart));
+        const keysMaxScroll = computeShortcutsMaxScroll(size.rows, mono);
 
         if (mouse.action === "wheelUp" || mouse.action === "wheelDown") {
           const delta = mouse.action === "wheelUp" ? -scrollStep : scrollStep;
           if (modal === "keys") {
-            setKeysModalScroll((prev) => Math.max(0, Math.min(200, prev + delta)));
+            setKeysModalScroll((prev) => Math.max(0, Math.min(keysMaxScroll, prev + delta)));
           } else {
             setPreviewModalState((prev) =>
               prev
@@ -3004,6 +3374,7 @@ export function App({
         modalOptions.length,
         size.rows,
         modalWindowStart,
+        { hasSubtitle, mono },
       );
       const visibleCount = Math.min(maxVisible, Math.max(0, modalOptions.length - start));
 
@@ -3096,21 +3467,86 @@ export function App({
           setThinkingIdHovered(null);
           setPreflightDismissHovered(false);
           setQueueChipHovered(false);
+          setPlanBarTargetHovered(null);
           setJumpBottomHovered(false);
           setScrollbarHovered(false);
           setFindTargetHovered(null);
           setBottomTargetHovered(null);
+          setSessionTabHovered(null);
           return;
         }
         if (mouse.action === "down" && mouse.button === "left") {
-          setToast(null);
-          setToastHovered(false);
+          dismissActiveToast();
           return;
         }
         return;
       }
     }
     setToastHovered(false);
+
+    // 2b. Top SessionTabBar (hover, left-click switch/new/scroll, right-click /sessions, wheel scroll)
+    const stRect = getLiveRect(sessionTabBarRef, layoutMetricsRef.current.sessionTabBarRect) ?? {
+      x: 0,
+      y: 0,
+      width: size.cols,
+      height: 1,
+    };
+    if (insideRect(stRect)) {
+      if (mouse.action === "wheelUp" || mouse.action === "wheelDown") {
+        setSessionTabScroll((prev) =>
+          mouse.action === "wheelUp"
+            ? Math.max(0, prev - 1)
+            : Math.min(Math.max(0, sessionTabs.length - 1), prev + 1),
+        );
+        return;
+      }
+      const tabHit = hitTestSessionTabBar(col0 - stRect.x, sessionTabBarLayout);
+      if (mouse.action === "move") {
+        setHoverTarget(null);
+        setFooterHoverTarget(null);
+        setPromptInputHovered(false);
+        setHoveredPermIdx(null);
+        setHoveredAcIdx(null);
+        setHoveredDiffId(null);
+        setHoveredCodeIndex(null);
+        setThinkingIdHovered(null);
+        setPreflightDismissHovered(false);
+        setQueueChipHovered(false);
+        setPlanBarTargetHovered(null);
+        setJumpBottomHovered(false);
+        setScrollbarHovered(false);
+        setFindTargetHovered(null);
+        setBottomTargetHovered(null);
+        setSessionTabHovered(tabHit);
+        return;
+      }
+      if (mouse.action === "down" && mouse.button === "right") {
+        openModal("sessions");
+        return;
+      }
+      if (mouse.action === "down" && mouse.button === "left") {
+        if (tabHit?.kind === "new_session") {
+          void startNewSession();
+        } else if (tabHit?.kind === "session") {
+          if (tabHit.id === "__current__") {
+            setShellFocused(false);
+            if (rightPaneFullscreen) setSidebarPref("hide");
+            if (activeSessionId !== null) void startNewSession();
+          } else {
+            resumeConversation(tabHit.id, tabHit.title);
+          }
+        } else if (tabHit?.kind === "scroll_left") {
+          setSessionTabScroll((prev) => Math.max(0, prev - 1));
+        } else if (tabHit?.kind === "scroll_right") {
+          setSessionTabScroll((prev) => Math.min(Math.max(0, sessionTabs.length - 1), prev + 1));
+        }
+        return;
+      }
+      return;
+    }
+    setSessionTabHovered(null);
+
+    const sessionBarRows = 1;
 
     // 3. Preflight missing banner hover & click to dismiss
     const pfRect = preflightMissing
@@ -3119,7 +3555,7 @@ export function App({
     if (preflightMissing && (pfRect || layoutMetricsRef.current.preflightHeight > 0)) {
       const activePfRect: ElementRect = pfRect ?? {
         x: 0,
-        y: 0,
+        y: sessionBarRows,
         width: size.cols,
         height: layoutMetricsRef.current.preflightHeight,
       };
@@ -3128,6 +3564,20 @@ export function App({
         const dismissStart = dismissEnd - 9; // "[dismiss]"
         const overDismiss = col0 >= dismissStart && col0 < dismissEnd;
         if (mouse.action === "move") {
+          setHoverTarget(null);
+          setFooterHoverTarget(null);
+          setPromptInputHovered(false);
+          setHoveredPermIdx(null);
+          setHoveredAcIdx(null);
+          setHoveredDiffId(null);
+          setHoveredCodeIndex(null);
+          setThinkingIdHovered(null);
+          setQueueChipHovered(false);
+          setPlanBarTargetHovered(null);
+          setJumpBottomHovered(false);
+          setScrollbarHovered(false);
+          setFindTargetHovered(null);
+          setBottomTargetHovered(null);
           setPreflightDismissHovered(overDismiss);
           return;
         }
@@ -3169,6 +3619,7 @@ export function App({
         setHoveredCodeIndex(null);
         setThinkingIdHovered(null);
         setQueueChipHovered(false);
+        setPlanBarTargetHovered(null);
         setJumpBottomHovered(false);
         setScrollbarHovered(false);
         setFindTargetHovered(null);
@@ -3211,14 +3662,15 @@ export function App({
     const pfOffset = preflightMissing
       ? (pfRect?.height ?? layoutMetricsRef.current.preflightHeight)
       : 0;
+    const topOffset = sessionBarRows + pfOffset;
 
     // 5. Right-pane Sidebar hit-testing (Yoga-measured, immune to preflight banner shift)
     if (showSidebar) {
       const sbRect = getLiveRect(sidebarRef, layoutMetricsRef.current.sidebarRect) ?? {
-        x: mainWidth,
-        y: pfOffset,
+        x: rightPaneFullscreen ? 0 : mainWidth,
+        y: topOffset,
         width: sidebarWidth,
-        height: Math.max(8, size.rows - 1 - pfOffset),
+        height: Math.max(1, size.rows - 1 - topOffset),
       };
       const localX = col0 - sbRect.x;
       const localY = row0 - sbRect.y;
@@ -3235,6 +3687,7 @@ export function App({
         setHoveredCodeIndex(null);
         setThinkingIdHovered(null);
         setQueueChipHovered(false);
+        setPlanBarTargetHovered(null);
         setJumpBottomHovered(false);
         setScrollbarHovered(false);
         setFindTargetHovered(null);
@@ -3263,6 +3716,8 @@ export function App({
           mcpServers,
           modifiedFiles,
           conversations,
+          selectedConversationIdx: selectedConvIdx,
+          isFullscreen: rightPaneFullscreen,
         });
 
         if (mouse.action === "move") {
@@ -3308,6 +3763,11 @@ export function App({
             const next = order[(order.indexOf(rightPaneMode) + 1) % order.length];
             setRightPaneMode(next);
             setShellFocused(next === "shell");
+          } else if (target.kind === "close") {
+            setShellFocused(false);
+            setSidebarPref("hide");
+            persist({ sidebar: "hide" });
+            setHoverTarget(null);
           } else if (target.kind === "title") {
             triggerTitleShimmer(1200);
             openModal("sessions");
@@ -3370,6 +3830,12 @@ export function App({
         }
         return;
       }
+      if (rightPaneFullscreen) {
+        if (mouse.action === "move") {
+          setHoverTarget(null);
+        }
+        return;
+      }
     }
 
     // 3. Outside sidebar (main pane / Home)
@@ -3382,7 +3848,7 @@ export function App({
     const findH = findActive ? layoutMetricsRef.current.findHeight : 0;
 
     // 3a. PromptBox input box & footer hit-test (works on both Home and Session screens)
-    const fallbackPromptWidth = isHomeNow ? homePromptWidth : Math.max(18, composerWidthNow);
+    const fallbackPromptWidth = isHomeNow ? homePromptWidth : Math.max(8, composerWidthNow);
     const fallbackPromptLeftX = isHomeNow ? Math.floor((size.cols - fallbackPromptWidth) / 2) : padXNow;
     let fallbackPromptBottomRow = bodyHeight - 1; // 1-based bottom row of PromptBox
     if (!isHomeNow) {
@@ -3390,8 +3856,8 @@ export function App({
     } else {
       const logoH = size.cols < 14 || mono ? 1 : 5;
       const centerContentH = logoH + 1 + (acH > 0 ? acH + 1 : 0) + 1 + promptH;
-      const contentStartY = Math.max(0, Math.round((bodyHeight - pfOffset - centerContentH) / 2));
-      fallbackPromptBottomRow = pfOffset + contentStartY + centerContentH;
+      const contentStartY = Math.max(0, Math.round((bodyHeight - topOffset - centerContentH) / 2));
+      fallbackPromptBottomRow = topOffset + contentStartY + centerContentH;
     }
 
     const measuredPromptRect = getLiveRect(promptBoxRef, layoutMetricsRef.current.promptRect);
@@ -3433,11 +3899,17 @@ export function App({
         setHoveredAcIdx(null);
         setHoveredDiffId(null);
         setHoveredCodeIndex(null);
+        setThinkingIdHovered(null);
+        setQueueChipHovered(false);
+        setPlanBarTargetHovered(null);
+        setFindTargetHovered(null);
+        setJumpBottomHovered(false);
+        setScrollbarHovered(false);
         return;
       }
       if (mouse.action === "down" && mouse.button === "left") {
         if (shellFocused) setShellFocused(false);
-        if (findActive) setFindActive(false);
+        if (findActive) closeFindBar();
         const rawRowIdx = row0 - inputTextStartY;
         const colIdx = col0 - promptLeftX - 1 - padInputX;
         if (
@@ -3564,8 +4036,10 @@ export function App({
           return;
         }
         if (mouse.action === "down" && mouse.button === "left" && fHit) {
-          if (fHit === "input") setFindInputFocused(true);
-          else if (fHit === "next") jumpFindMatch(1);
+          if (fHit === "input") {
+            if (shellFocused) setShellFocused(false);
+            setFindInputFocused(true);
+          } else if (fHit === "next") jumpFindMatch(1);
           else if (fHit === "prev") jumpFindMatch(-1);
           else if (fHit === "close") closeFindBar();
           return;
@@ -3594,7 +4068,13 @@ export function App({
         setHoveredPermIdx(null);
         setHoveredAcIdx(null);
         setHoveredDiffId(null);
+        setHoveredCodeIndex(null);
         setThinkingIdHovered(null);
+        setQueueChipHovered(false);
+        setPlanBarTargetHovered(null);
+        setFindTargetHovered(null);
+        setJumpBottomHovered(false);
+        setScrollbarHovered(false);
         return;
       }
       if (mouse.action === "down" && mouse.button === "left" && hitTarget) {
@@ -3618,6 +4098,7 @@ export function App({
     // 3b. AutocompletePopover mouse hit-test (above PromptBox)
     if (autocomplete && acH > 0) {
       const liveAcRect = getLiveRect(autocompleteRef, layoutMetricsRef.current.acRect);
+      const acHeight = liveAcRect && liveAcRect.height > 0 ? liveAcRect.height : acH;
       const acWidth =
         liveAcRect && liveAcRect.width > 0
           ? liveAcRect.width
@@ -3634,8 +4115,8 @@ export function App({
         liveAcRect && liveAcRect.height > 0
           ? liveAcRect.y + 1
           : isHomeNow
-            ? promptBottomRow - promptH - acH - 1
-            : promptBottomRow - promptH - acH + 1;
+            ? promptBottomRow - promptH - acHeight - 1
+            : promptBottomRow - promptH - acHeight + 1;
       const acLocalX = col0 - acLeftX;
       const acLocalY = mouse.y - acTop1Based;
       const acHit = hitTestAutocomplete(acLocalX, acLocalY, {
@@ -3645,7 +4126,26 @@ export function App({
       });
       if (mouse.action === "move") {
         setHoveredAcIdx(acHit);
-        if (acHit !== null) setAcIndex(acHit);
+        if (acHit !== null) {
+          setAcIndex(acHit);
+          setHoveredPermIdx(null);
+          setHoveredDiffId(null);
+          setHoveredCodeIndex(null);
+          setThinkingIdHovered(null);
+          setJumpBottomHovered(false);
+          setScrollbarHovered(false);
+          return;
+        }
+      } else if (
+        (mouse.action === "wheelUp" || mouse.action === "wheelDown") &&
+        acLocalX >= 0 &&
+        acLocalX < acWidth &&
+        acLocalY >= 0 &&
+        acLocalY < acHeight
+      ) {
+        const delta = mouse.action === "wheelUp" ? -1 : 1;
+        setAcIndex((prev) => (prev + delta + autocomplete.items.length) % autocomplete.items.length);
+        return;
       } else if (mouse.action === "down" && mouse.button === "left" && acHit !== null) {
         const item = autocomplete.items[acHit];
         if (item) {
@@ -3714,7 +4214,7 @@ export function App({
 
     if (!isHomeNow) {
       const vpRect = getLiveRect(transcriptViewportRef, layoutMetricsRef.current.transcriptVpRect);
-      const vpTop0 = vpRect ? vpRect.y : pfOffset;
+      const vpTop0 = vpRect ? vpRect.y : topOffset;
       const vpHeight = vpRect
         ? vpRect.height
         : transcriptMetrics.viewportHeight || viewportHeightRef.current;
@@ -3856,8 +4356,15 @@ export function App({
     (raw) => {
       if (!raw) return;
       if (modal !== "none") {
+        if (modal === "keys" || modal === "preview") return;
         const single = raw.replace(/\r?\n/g, " ");
         setModalQuery((prev) => prev + single);
+        return;
+      }
+      if (findActive && findInputFocused) {
+        const single = raw.replace(/\r?\n/g, " ");
+        setFindQuery((prev) => prev + single);
+        setFindMatchIndex(0);
         return;
       }
       if (shellFocused && rightPaneMode === "shell") {
@@ -3896,10 +4403,7 @@ export function App({
         cancelActiveTurn();
         return;
       }
-      turnCancelledRef.current = true;
-      abortRef.current?.abort();
-      terminateShellChildren();
-      acpRef.current?.close();
+      cleanupRuntimeRef.current();
       exit();
       return;
     }
@@ -3944,6 +4448,7 @@ export function App({
     // 2. Modal active
     if (modal !== "none") {
       if (modal === "keys") {
+        const keysMaxScroll = computeShortcutsMaxScroll(size.rows, mono);
         if (key.escape) {
           closeModal();
           return;
@@ -3953,7 +4458,7 @@ export function App({
           return;
         }
         if (key.downArrow) {
-          setKeysModalScroll((prev) => prev + 1);
+          setKeysModalScroll((prev) => Math.min(keysMaxScroll, prev + 1));
           return;
         }
         if (key.pageUp) {
@@ -3961,12 +4466,19 @@ export function App({
           return;
         }
         if (key.pageDown) {
-          setKeysModalScroll((prev) => prev + 6);
+          setKeysModalScroll((prev) => Math.min(keysMaxScroll, prev + 6));
           return;
         }
         return;
       }
       if (modal === "preview") {
+        const maxPreviewScroll = previewModalState
+          ? Math.max(
+              0,
+              previewModalState.lines.length -
+                computePreviewMaxVisible(size.rows, Boolean(previewModalState.subtitle), mono),
+            )
+          : 0;
         if (key.escape) {
           closeModal();
           return;
@@ -3979,7 +4491,7 @@ export function App({
         }
         if (key.downArrow) {
           setPreviewModalState((prev) =>
-            prev ? { ...prev, scrollOffset: prev.scrollOffset + 1 } : null,
+            prev ? { ...prev, scrollOffset: Math.min(maxPreviewScroll, prev.scrollOffset + 1) } : null,
           );
           return;
         }
@@ -3991,7 +4503,7 @@ export function App({
         }
         if (key.pageDown) {
           setPreviewModalState((prev) =>
-            prev ? { ...prev, scrollOffset: prev.scrollOffset + 6 } : null,
+            prev ? { ...prev, scrollOffset: Math.min(maxPreviewScroll, prev.scrollOffset + 6) } : null,
           );
           return;
         }
@@ -4006,10 +4518,12 @@ export function App({
         return;
       }
       if (key.upArrow) {
+        setModalWindowStart(undefined);
         setModalIndex((prev) => (modalOptions.length === 0 ? 0 : (prev - 1 + modalOptions.length) % modalOptions.length));
         return;
       }
       if (key.downArrow) {
+        setModalWindowStart(undefined);
         setModalIndex((prev) => (modalOptions.length === 0 ? 0 : (prev + 1) % modalOptions.length));
         return;
       }
@@ -4024,7 +4538,7 @@ export function App({
         return;
       }
       if (key.backspace || key.delete) {
-        setModalQuery((prev) => prev.slice(0, -1));
+        setModalQuery((prev) => [...prev].slice(0, -1).join(""));
         return;
       }
       if (!key.ctrl && !key.meta && ch) {
@@ -4061,7 +4575,7 @@ export function App({
           return;
         }
         if (key.backspace || key.delete) {
-          setFindQuery((prev) => prev.slice(0, -1));
+          setFindQuery((prev) => [...prev].slice(0, -1).join(""));
           setFindMatchIndex(0);
           return;
         }
@@ -4097,6 +4611,10 @@ export function App({
       return;
     }
     if (key.ctrl && ch === "f") {
+      if (messages.length === 0 && !showSidebar) {
+        showNotice("No messages to search yet", "Find");
+        return;
+      }
       setFindActive(true);
       setFindInputFocused(true);
       return;
@@ -4126,10 +4644,13 @@ export function App({
     if (key.ctrl && key.upArrow) {
       const scrollTopNow = Math.max(0, maxScrollRef.current - transcriptScrollRef.current);
       const bounds = layoutMetricsRef.current.entryBounds;
+      const msgIdxById = new Map(messages.map((m, idx) => [m.id, idx]));
       let currentMsgIdx = messages.length;
       for (let i = 0; i < bounds.length; i++) {
+        const mapped = msgIdxById.get(bounds[i].id);
+        if (mapped === undefined) continue;
         if (bounds[i].top + bounds[i].height > scrollTopNow + 1) {
-          currentMsgIdx = i;
+          currentMsgIdx = mapped;
           break;
         }
       }
@@ -4142,10 +4663,13 @@ export function App({
     if (key.ctrl && key.downArrow) {
       const scrollTopNow = Math.max(0, maxScrollRef.current - transcriptScrollRef.current);
       const bounds = layoutMetricsRef.current.entryBounds;
+      const msgIdxById = new Map(messages.map((m, idx) => [m.id, idx]));
       let currentMsgIdx = -1;
       for (let i = 0; i < bounds.length; i++) {
+        const mapped = msgIdxById.get(bounds[i].id);
+        if (mapped === undefined) continue;
         if (bounds[i].top >= scrollTopNow) {
-          currentMsgIdx = i;
+          currentMsgIdx = mapped;
           break;
         }
       }
@@ -4164,6 +4688,7 @@ export function App({
     if (key.ctrl && ch === "b") {
       setSidebarPref((prev) => {
         const next = prev === "hide" ? "show" : prev === "show" ? "hide" : showSidebar ? "hide" : "show";
+        if (next === "hide") setShellFocused(false);
         persist({ sidebar: next });
         return next;
       });
@@ -4192,7 +4717,11 @@ export function App({
       return;
     }
     if (key.escape) {
-      if (shellFocused) {
+      if (rightPaneFullscreen) {
+        setShellFocused(false);
+        setSidebarPref("hide");
+        persist({ sidebar: "hide" });
+      } else if (shellFocused) {
         setShellFocused(false);
       } else if (isBusy) {
         cancelActiveTurn();
@@ -4217,11 +4746,26 @@ export function App({
         return;
       }
       if (key.backspace || key.delete) {
-        setShellInput((prev) => prev.slice(0, -1));
+        setShellInput((prev) => [...prev].slice(0, -1).join(""));
         return;
       }
       if (!key.ctrl && !key.meta && ch) {
         setShellInput((prev) => prev + ch);
+      }
+      return;
+    }
+
+    // Prevent keystrokes from leaking into the hidden composer when right pane is fullscreen
+    if (rightPaneFullscreen) {
+      if (rightPaneMode === "agentview") {
+        if (key.upArrow && conversations.length > 0) {
+          setSelectedConvIdx((prev) => (prev - 1 + conversations.length) % conversations.length);
+        } else if (key.downArrow && conversations.length > 0) {
+          setSelectedConvIdx((prev) => (prev + 1) % conversations.length);
+        } else if (key.return && conversations[selectedConvIdx]) {
+          const conv = conversations[selectedConvIdx];
+          resumeConversation(conv.id, conv.title);
+        }
       }
       return;
     }
@@ -4658,7 +5202,8 @@ export function App({
           const modeHue = AGY_MODE_ACCENT[entry.mode].hue;
           const modeCol = theme.hue[modeHue]["400"] as string;
           const sep = mono ? "-" : "\u00b7";
-          const cleanModel = entry.model ? stripModelEffortLabel(entry.model) : "";
+          const cleanModelRaw = entry.model ? stripModelEffortLabel(entry.model) : "";
+          const cleanModel = mono ? monoSanitize(cleanModelRaw) : cleanModelRaw;
           const durStr =
             entry.durationMs !== undefined ? `${(entry.durationMs / 1000).toFixed(1)}s` : "";
           const tail = [cleanModel, durStr].filter(Boolean).join(` ${sep} `);
@@ -4681,12 +5226,22 @@ export function App({
     const safeW = Math.max(20, contentWidth);
     if (!isBusy && !streamingAssistant && !streamingReasoning) return null;
     const reasoningPreview = streamingReasoning ? formatReasoningPreview(streamingReasoning, 320) : "";
+    const liveThinkHovered = hoveredThinkingId === "__live_reasoning__";
     return (
       <Box flexDirection="column" marginBottom={1}>
         {streamingReasoning ? (
           showThinking && reasoningPreview ? (
-            <Box flexDirection="column" paddingLeft={1} marginBottom={streamingAssistant ? 1 : 0}>
-              <Text color={mono ? undefined : textMuted}>
+            <Box
+              ref={liveThinkingRef}
+              flexDirection="column"
+              paddingLeft={1}
+              marginBottom={streamingAssistant ? 1 : 0}
+            >
+              <Text
+                color={mono ? undefined : liveThinkHovered ? accentColor : textMuted}
+                bold={liveThinkHovered}
+                inverse={mono && liveThinkHovered}
+              >
                 {mono ? "[v] Thinking" : "\u25be Thinking"}
               </Text>
               <Text color={mono ? undefined : textMuted} italic={!mono} wrap="wrap">
@@ -4694,8 +5249,12 @@ export function App({
               </Text>
             </Box>
           ) : (
-            <Box paddingLeft={1} marginBottom={streamingAssistant ? 1 : 0}>
-              <Text color={mono ? undefined : textMuted}>
+            <Box ref={liveThinkingRef} paddingLeft={1} marginBottom={streamingAssistant ? 1 : 0}>
+              <Text
+                color={mono ? undefined : liveThinkHovered ? accentColor : textMuted}
+                bold={liveThinkHovered}
+                inverse={mono && liveThinkHovered}
+              >
                 {mono ? "[>] Thinking - Ctrl+O" : "\u25b8 Thinking \u00b7 Ctrl+O"}
               </Text>
             </Box>
@@ -4747,7 +5306,9 @@ export function App({
         const delta = contentHeight - prevContentHeight;
         const newMax = Math.max(0, contentHeight - viewportHeight);
         setTranscriptScroll((prev) => Math.min(newMax, prev + delta));
-        setHasUnreadBelow(true);
+        if (isBusy || streamingAssistant || streamingReasoning) {
+          setHasUnreadBelow(true);
+        }
       }
 
       setTranscriptMetrics((prev) =>
@@ -4756,49 +5317,55 @@ export function App({
           : { contentHeight, viewportHeight },
       );
 
-      // Measure per-entry vertical bounds (paddingTop={1} inside content box) and code-block header badges
+      // Measure exact Yoga-computed per-entry vertical bounds and code-block header badges
+      const ctRect = measureElement(ct);
       const bounds: Array<{ id: string; role: ChatEntry["role"]; top: number; height: number }> = [];
       const codeHeaders: Array<{ codeIndex: number; top: number; badgeStartCol: number; badgeEndCol: number }> = [];
       const padXLocal = size.cols < 44 ? 1 : 2;
-      const composerWLocal = Math.max(20, mainWidth - padXLocal * 2);
-      const vpWLocal = Math.max(20, composerWLocal - (maxScrollRef.current > 0 ? 1 : 0));
-      const codeBoxSafeW = Math.max(16, vpWLocal - 2);
-      let yCursor = 1;
+      const composerWLocal = Math.max(4, Math.min(mainWidth, mainWidth - padXLocal * 2));
+      const vpWLocal = Math.max(4, composerWLocal - (maxScrollRef.current > 0 ? 1 : 0));
+      const codeBoxSafeW = Math.max(1, vpWLocal - 2);
       let codeIdx = 1;
       for (const m of visibleTranscriptMessages) {
         const el = messageRefs.current.get(m.id);
         if (!el) continue;
-        const h = measureElement(el).height;
-        const marginBottom = m.role === "tool" ? 0 : m.role === "divider" ? 2 : 1;
-        const top = m.role === "divider" ? yCursor + 1 : yCursor;
-        bounds.push({ id: m.id, role: m.role, top, height: h });
+        const mRect = measureElement(el);
+        const top = mRect.y - ctRect.y;
+        bounds.push({ id: m.id, role: m.role, top, height: mRect.height });
 
         if (m.role === "assistant" && m.text) {
           const parsedBlocks = parseMarkdown(m.text);
-          let bY = top;
           for (let bIdx = 0; bIdx < parsedBlocks.length; bIdx++) {
             const blk = parsedBlocks[bIdx];
-            if (bIdx > 0 && blk.type === "heading") bY += 1;
             if (blk.type === "code") {
+              const bel = blockRefs.current.get(`${m.id}:${bIdx}`);
+              const bRect = bel ? measureElement(bel) : null;
               const badge = `[#${codeIdx} copy]`;
-              const badgeEndCol = padXLocal + 1 + codeBoxSafeW - 1;
-              const badgeStartCol = Math.max(padXLocal + 1, badgeEndCol - badge.length);
+              const badgeEndCol = bRect && bRect.width > 0
+                ? bRect.x + bRect.width - 1
+                : padXLocal + 1 + codeBoxSafeW - 1;
+              const badgeStartCol = Math.max(bRect ? bRect.x : padXLocal + 1, badgeEndCol - badge.length);
               codeHeaders.push({
                 codeIndex: codeIdx,
-                top: bY,
+                top: bRect ? bRect.y - ctRect.y : top,
                 badgeStartCol,
                 badgeEndCol,
               });
               codeIdx += 1;
             }
-            const bel = blockRefs.current.get(`${m.id}:${bIdx}`);
-            if (bel) {
-              bY += measureElement(bel).height;
-            }
           }
         }
-
-        yCursor += h + marginBottom;
+      }
+      if (streamingReasoning && liveThinkingRef.current) {
+        const ltRect = measureElement(liveThinkingRef.current);
+        if (ltRect.height > 0) {
+          bounds.push({
+            id: "__live_reasoning__",
+            role: "reasoning",
+            top: ltRect.y - ctRect.y,
+            height: ltRect.height,
+          });
+        }
       }
       layoutMetricsRef.current.entryBounds = bounds;
       codeHeaderBoundsRef.current = codeHeaders;
@@ -4826,6 +5393,7 @@ export function App({
     layoutMetricsRef.current.planBarRect = cacheRect(planBarRef);
     layoutMetricsRef.current.findRect = cacheRect(findBarRef);
     layoutMetricsRef.current.preflightRect = cacheRect(preflightBannerRef);
+    layoutMetricsRef.current.sessionTabBarRect = cacheRect(sessionTabBarRef);
     layoutMetricsRef.current.jumpBottomRect = cacheRect(jumpBottomRef);
     layoutMetricsRef.current.scrollbarRect = cacheRect(scrollbarRef);
     layoutMetricsRef.current.bottomBarRect = cacheRect(bottomBarRef);
@@ -4918,7 +5486,7 @@ export function App({
         <Text color={mono ? undefined : accentColor} bold>
           {pb.prefixText}
         </Text>
-        <Box flexDirection="row" gap={2}>
+        <Box flexDirection="row" gap={2} flexShrink={0}>
           <Text
             color={mono ? undefined : buildHovered ? bgBase : buildColor}
             backgroundColor={mono ? undefined : buildHovered ? buildColor : undefined}
@@ -4984,19 +5552,21 @@ export function App({
           </Text>
         </Text>
         {fLayout.showHint ? (
-          hoveredFindTarget === "next" ||
-          hoveredFindTarget === "prev" ||
-          hoveredFindTarget === "close" ? (
-            <Box flexDirection="row">
-              {renderHintPart("Enter/n next", "next")}
-              <Text color={mono ? undefined : textMuted}>{` ${sep} `}</Text>
-              {renderHintPart("N prev", "prev")}
-              <Text color={mono ? undefined : textMuted}>{` ${sep} `}</Text>
-              {renderHintPart("Esc close", "close")}
-            </Box>
-          ) : (
-            <Text color={mono ? undefined : textMuted}>{fLayout.hint}</Text>
-          )
+          <Box flexShrink={0}>
+            {hoveredFindTarget === "next" ||
+            hoveredFindTarget === "prev" ||
+            hoveredFindTarget === "close" ? (
+              <Box flexDirection="row">
+                {renderHintPart("Enter/n next", "next")}
+                <Text color={mono ? undefined : textMuted}>{` ${sep} `}</Text>
+                {renderHintPart("N prev", "prev")}
+                <Text color={mono ? undefined : textMuted}>{` ${sep} `}</Text>
+                {renderHintPart("Esc close", "close")}
+              </Box>
+            ) : (
+              <Text color={mono ? undefined : textMuted}>{fLayout.hint}</Text>
+            )}
+          </Box>
         ) : null}
       </Box>
     );
@@ -5138,6 +5708,7 @@ export function App({
             <ToastNotification
               title={toast.title}
               message={toast.message}
+              pendingCount={toastQueue.length}
               terminalWidth={size.cols}
               accentColor={theme.text.feedback.success.base}
               surfaceBg={bgRaisedHigh}
@@ -5158,6 +5729,7 @@ export function App({
           />
         ) : null}
         {renderQueuedChip(size.cols)}
+        {renderPlanHandoffBar(size.cols)}
         {renderFindBar(size.cols)}
         {autocomplete ? (
           <AutocompletePopover
@@ -5200,10 +5772,11 @@ export function App({
   }
 
   // Fullscreen Alt-Screen TUI
-  const isHome = messages.length === 0 && !isBusy && !streamingAssistant && !streamingReasoning && !showSidebar;
+  const isEmptyChat = messages.length === 0 && !isBusy && !streamingAssistant && !streamingReasoning;
+  const isHome = isEmptyChat && !showSidebar;
   const padX = size.cols < 44 ? 1 : 2;
-  const composerWidth = Math.max(20, mainWidth - padX * 2);
-  const transcriptContentWidth = scrollbar.visible ? Math.max(20, composerWidth - 1) : composerWidth;
+  const composerWidth = Math.max(4, Math.min(mainWidth, mainWidth - padX * 2));
+  const transcriptContentWidth = scrollbar.visible ? Math.max(4, composerWidth - 1) : composerWidth;
 
   const renderPreflightBanner = () => {
     if (!preflightMissing) return null;
@@ -5223,13 +5796,15 @@ export function App({
         <Text color={mono ? undefined : theme.hue.orange["400"]} wrap="truncate-end">
           {msg}
         </Text>
-        <Text
-          color={mono ? undefined : hoveredPreflightDismiss ? accentColor : theme.hue.orange["400"]}
-          bold={hoveredPreflightDismiss}
-          inverse={mono && hoveredPreflightDismiss}
-        >
-          {" [dismiss]"}
-        </Text>
+        <Box flexShrink={0}>
+          <Text
+            color={mono ? undefined : hoveredPreflightDismiss ? accentColor : theme.hue.orange["400"]}
+            bold={hoveredPreflightDismiss}
+            inverse={mono && hoveredPreflightDismiss}
+          >
+            {" [dismiss]"}
+          </Text>
+        </Box>
       </Box>
     );
   };
@@ -5275,6 +5850,19 @@ export function App({
       backgroundColor={mono ? undefined : bgBase}
     >
       {renderSlot("app")}
+      <Box ref={sessionTabBarRef} width={size.cols} height={1} flexShrink={0}>
+        <SessionTabBar
+          layout={sessionTabBarLayout}
+          hoveredTarget={hoveredSessionTab}
+          bgBase={bgBase}
+          bgRaised={bgRaised}
+          bgRaisedHigh={bgRaisedHigh}
+          textBase={textBase}
+          textMuted={textMuted}
+          accentColor={accentColor}
+          mono={mono}
+        />
+      </Box>
       {renderPreflightBanner()}
 
       {isHome ? (
@@ -5333,7 +5921,8 @@ export function App({
         </Box>
       ) : (
         <Box flexGrow={1} flexBasis={0} minHeight={0} overflow="hidden" flexDirection="row" width={size.cols}>
-          <Box flexDirection="column" width={mainWidth} flexShrink={0} overflow="hidden" paddingX={padX}>
+          {!rightPaneFullscreen ? (
+            <Box flexDirection="column" width={mainWidth} flexShrink={0} overflow="hidden" paddingX={padX}>
             <Box flexGrow={1} flexBasis={0} minHeight={0} flexDirection="row" overflow="hidden">
               <Box
                 ref={transcriptViewportRef}
@@ -5341,16 +5930,29 @@ export function App({
                 flexDirection="column"
                 overflow="hidden"
               >
-                <Box
-                  ref={transcriptContentRef}
-                  flexDirection="column"
-                  flexShrink={0}
-                  paddingTop={1}
-                  marginTop={-scrollTop}
-                >
-                  {visibleTranscriptMessages.map((m) => renderMessage(m, transcriptContentWidth))}
-                  {renderLiveStreaming(transcriptContentWidth)}
-                </Box>
+                {isEmptyChat ? (
+                  <Box flexGrow={1} alignItems="center" justifyContent="center">
+                    <AgyLogo
+                      terminalWidth={transcriptContentWidth}
+                      bgBase={bgBase}
+                      bgRaised={bgRaised}
+                      textBase={textBase}
+                      textMuted={textMuted}
+                      mono={mono}
+                    />
+                  </Box>
+                ) : (
+                  <Box
+                    ref={transcriptContentRef}
+                    flexDirection="column"
+                    flexShrink={0}
+                    paddingTop={1}
+                    marginTop={-scrollTop}
+                  >
+                    {visibleTranscriptMessages.map((m) => renderMessage(m, transcriptContentWidth))}
+                    {renderLiveStreaming(transcriptContentWidth)}
+                  </Box>
+                )}
               </Box>
               {renderScrollbar()}
             </Box>
@@ -5432,15 +6034,17 @@ export function App({
               />
             </Box>
           </Box>
+          ) : null}
 
           {showSidebar ? (
             <>
-              {renderSlot("session.panel")}
+              {!rightPaneFullscreen ? renderSlot("session.panel") : null}
               <Box ref={sidebarRef} width={sidebarWidth} flexShrink={0}>
                 <Sidebar
                   width={sidebarWidth}
-                  height={Math.max(8, size.rows - 1 - (preflightMissing ? 1 : 0))}
+                  height={Math.max(1, size.rows - 1 - 1 - (preflightMissing ? 1 : 0))}
                   paneMode={rightPaneMode}
+                  isFullscreen={rightPaneFullscreen}
                   sessionTitle={sessionTitle}
                   titleShimmerActive={titleShimmer}
                   agyMode={modeDisplayLabel}
@@ -5559,32 +6163,42 @@ export function App({
       })()}
 
       {/* Floating Toast overlay (does not shift Sidebar Y coordinates or cover preflight banner) */}
-      {toast ? (
-        <Box
-          position="absolute"
-          top={preflightMissing ? 2 : 1}
-          left={0}
-          width={size.cols}
-          flexDirection="row"
-          justifyContent="flex-end"
-          paddingRight={showSidebar ? sidebarWidth + 2 : 2}
-        >
-          <Box ref={toastRef} flexShrink={0}>
-            <ToastNotification
-              title={toast.title}
-              message={toast.message}
-              terminalWidth={Math.max(24, showSidebar ? mainWidth : size.cols)}
-              accentColor={theme.text.feedback.success.base}
-              surfaceBg={bgRaisedHigh}
-              textBase={textBase}
-              textMuted={textMuted}
-              mono={mono}
-              hovered={hoveredToast}
-              dismissable
-            />
+      {toast ? (() => {
+        const inlineSidebar = showSidebar && !rightPaneFullscreen;
+        const toastPadRight = inlineSidebar
+          ? sidebarWidth + (mainWidth >= 20 ? 2 : 1)
+          : size.cols >= 24
+            ? 2
+            : 1;
+        const toastAvailW = Math.max(6, size.cols - toastPadRight);
+        return (
+          <Box
+            position="absolute"
+            top={1 + (preflightMissing ? 1 : 0) + (rightPaneFullscreen ? 3 : 1)}
+            left={0}
+            width={size.cols}
+            flexDirection="row"
+            justifyContent="flex-end"
+            paddingRight={toastPadRight}
+          >
+            <Box ref={toastRef} flexShrink={0}>
+              <ToastNotification
+                title={toast.title}
+                message={toast.message}
+                pendingCount={toastQueue.length}
+                terminalWidth={Math.min(toastAvailW, inlineSidebar ? mainWidth : size.cols)}
+                accentColor={theme.text.feedback.success.base}
+                surfaceBg={bgRaisedHigh}
+                textBase={textBase}
+                textMuted={textMuted}
+                mono={mono}
+                hovered={hoveredToast}
+                dismissable
+              />
+            </Box>
           </Box>
-        </Box>
-      ) : null}
+        );
+      })() : null}
 
       {/* Interactive Modal Pickers */}
       {renderModalPicker(false)}

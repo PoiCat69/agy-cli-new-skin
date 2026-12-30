@@ -2,7 +2,7 @@
 
 OpenCode-style terminal UI for **Antigravity CLI (`agy`)**, built with **Node.js v24**, **Ink v8**, React 19, and TypeScript.
 
-Features Fullscreen Alt-Screen, Mini Split-Footer (native scrollback), Mono pure-ASCII mode, persistent `agy acp --stdio` integration (with automatic 1-time reconnect & `stream-json` fallback), 35 built-in themes + custom JSON themes with live preview, OpenCode-style **Plan & Build** workflow (`Tab` toggle, clickable `Plan ready` handoff bar, `/plan`, `/build`), interactive **MCP Servers** modal (`/mcp` or Sidebar click), multi-line composer with FIFO queueing, undo/redo, smart bracketed paste, `$EDITOR` compose & persistent history, clickable `[#N copy]` code badges, `Ctrl+F` transcript search, Markdown export, custom `.agyui/commands/*.md` snippets, Git status pill, `/doctor`, `F1` shortcuts modal, and full Yoga-measured mouse interactivity.
+Features Fullscreen Alt-Screen, Mini Split-Footer (native scrollback), Mono pure-ASCII mode, persistent `agy acp --stdio` integration (with automatic 1-time reconnect & `stream-json` fallback), 35 built-in themes + custom JSON themes with live preview, interactive top **Session Tab Bar**, automatic fullscreen right pane below 108 columns, OpenCode-style **Plan & Build** workflow (`Tab` toggle, clickable `Plan ready` handoff bar, `/plan`, `/build`), interactive **MCP Servers** modal (`/mcp` or Sidebar click), multi-line composer with FIFO queueing, undo/redo, smart bracketed paste, `$EDITOR` compose & persistent history, clickable `[#N copy]` code badges, `Ctrl+F` transcript search, Markdown export, custom `.agyui/commands/*.md` snippets, Git status pill, `/doctor`, `F1` shortcuts modal, and full Yoga-measured mouse interactivity.
 
 ## Prerequisites
 
@@ -114,7 +114,7 @@ npm run preview
 
 ## Slash Commands
 
-`/new`, `/reconnect`, `/plan` (`[prompt]`), `/build` (`[instructions]`), `/mcp`, `/model`, `/effort`, `/theme`, `/dark`, `/light`, `/mode`, `/sessions` (`/resume`), `/copy` (`reply` | `code` | `code <N>`), `/find` (`[query]`), `/export` (`[file.md]`), `/edit`, `/paste` (`[expand]`), `/expand` (`all` | `collapse`), `/pane`, `/shell`, `/diff` (`auto` | `split` | `unified`), `/thinking` (`/think`), `/mouse` (`on` | `off`), `/sound`, `/animations`, `/git`, `/doctor`, `/keys`, `/mini`, `/mono`, `/clear`, `/help`, `/exit`.
+`/new`, `/reconnect`, `/plan` (`[prompt]`), `/build` (`[instructions]`), `/mcp`, `/agents`, `/plugins`, `/server`, `/model`, `/effort`, `/theme`, `/dark`, `/light`, `/mode`, `/sessions` (`/resume`), `/copy` (`reply` | `code` | `code <N>`), `/find` (`[query]`), `/export` (`[file.md]`), `/edit`, `/paste` (`[expand]`), `/expand` (`all` | `collapse`), `/pane`, `/shell`, `/diff` (`auto` | `split` | `unified`), `/thinking` (`/think`), `/mouse` (`on` | `off`), `/sound`, `/animations`, `/git`, `/doctor`, `/keys`, `/mini`, `/mono`, `/clear`, `/help`, `/exit`.
 
 ## Configuration, History, Custom Themes & Snippets
 

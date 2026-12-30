@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import { getConfigDir, getConfigFilePath, getThemesDir } from "./config.ts";
 import { getHistoryFilePath } from "./history.ts";
 import { getGlobalCommandsDir } from "./snippets.ts";
+import type { AgyServerStatus } from "./agy-control.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -81,24 +82,34 @@ export async function fetchGitFileDiff(
 
   try {
     const absPath = path.resolve(cwd, filePath);
-    if (fs.existsSync(absPath) && fs.statSync(absPath).isFile()) {
-      const content = fs.readFileSync(absPath, "utf8").replace(/\r\n/g, "\n");
-      const allLines = content.split("\n");
-      const previewLines = allLines.slice(0, 200);
-      const diffLines = [
-        "--- /dev/null",
-        `+++ b/${safePath}`,
-        `@@ -0,0 +1,${previewLines.length} @@`,
-        ...previewLines.map((l) => `+${l}`),
-      ];
-      if (allLines.length > 200) {
-        diffLines.push(`... (${allLines.length - 200} more lines truncated)`);
+    if (fs.existsSync(absPath)) {
+      const stat = fs.statSync(absPath);
+      if (stat.isFile()) {
+        if (stat.size > 512 * 1024) {
+          return {
+            title: `${safePath} (untracked preview)`,
+            diffText: `File too large to preview (${Math.round(stat.size / 1024)} KB)`,
+            isDiff: false,
+          };
+        }
+        const content = fs.readFileSync(absPath, "utf8").replace(/\r\n/g, "\n");
+        const allLines = content.split("\n");
+        const previewLines = allLines.slice(0, 200);
+        const diffLines = [
+          "--- /dev/null",
+          `+++ b/${safePath}`,
+          `@@ -0,0 +1,${previewLines.length} @@`,
+          ...previewLines.map((l) => `+${l}`),
+        ];
+        if (allLines.length > 200) {
+          diffLines.push(`... (${allLines.length - 200} more lines truncated)`);
+        }
+        return {
+          title: `${safePath} (untracked preview)`,
+          diffText: diffLines.join("\n"),
+          isDiff: true,
+        };
       }
-      return {
-        title: `${safePath} (untracked preview)`,
-        diffText: diffLines.join("\n"),
-        isDiff: true,
-      };
     }
   } catch {
     // Fall through to no-diff fallback
@@ -242,6 +253,11 @@ export interface DoctorReportOptions {
   acpLatencyMs: number | null;
   mcpEnabledCount: number;
   mcpTotalCount: number;
+  pluginsEnabledCount?: number;
+  pluginsTotalCount?: number;
+  agentsCount?: number;
+  activeAgent?: string;
+  serverStatus?: AgyServerStatus | null;
   terminalCols: number;
   terminalRows: number;
   mouseEnabled: boolean;
@@ -257,8 +273,9 @@ export function formatDoctorReport(opts: DoctorReportOptions): string {
   const env = opts.env ?? process.env;
   const colorTerm = env.COLORTERM ?? "";
   const trueColor = colorTerm.toLowerCase().includes("truecolor") || colorTerm.toLowerCase().includes("24bit");
+  const cleanAgyVer = opts.agyVersion ? opts.agyVersion.replace(/^v/i, "") : "";
   const agySummary = opts.agyAvailable
-    ? `ok${opts.agyVersion ? ` (v${opts.agyVersion})` : ""}`
+    ? `ok${cleanAgyVer ? ` (v${cleanAgyVer})` : ""}`
     : `missing${opts.agyError ? ` (${opts.agyError})` : ""}`;
   const latency = opts.acpLatencyMs !== null ? `${opts.acpLatencyMs} ms` : "n/a";
   const gitSummary = opts.gitStatus
@@ -271,6 +288,24 @@ export function formatDoctorReport(opts: DoctorReportOptions): string {
     `  agy:       ${agySummary}`,
     `  transport: ${opts.transportLabel} | handshake: ${latency}`,
     `  mcp:       ${opts.mcpEnabledCount}/${opts.mcpTotalCount} enabled`,
+  ];
+  if (opts.serverStatus) {
+    const srvParts = [opts.serverStatus.rawStatus || opts.serverStatus.status];
+    if (opts.serverStatus.pid !== undefined) srvParts.push(`pid ${opts.serverStatus.pid}`);
+    if (opts.serverStatus.activeTurns !== undefined) srvParts.push(`${opts.serverStatus.activeTurns} active turns`);
+    if (opts.serverStatus.skew) srvParts.push(`skew: ${opts.serverStatus.skew}`);
+    lines.push(`  server:    ${srvParts.join(" | ")}`);
+  }
+  if (opts.pluginsTotalCount !== undefined) {
+    lines.push(`  plugins:   ${opts.pluginsEnabledCount ?? 0}/${opts.pluginsTotalCount} enabled`);
+  }
+  if (opts.agentsCount !== undefined || opts.activeAgent) {
+    const agentParts: string[] = [];
+    if (opts.agentsCount !== undefined) agentParts.push(`${opts.agentsCount} available`);
+    if (opts.activeAgent) agentParts.push(`active: ${opts.activeAgent}`);
+    lines.push(`  agents:    ${agentParts.join(" | ")}`);
+  }
+  lines.push(
     `  git:       ${gitSummary}`,
     `  terminal:  ${opts.terminalCols}x${opts.terminalRows} | truecolor: ${trueColor ? "yes" : "unknown"} | sgr-mouse: ${opts.mouseEnabled ? "on" : "off"} | osc8: ${opts.mono ? "off (mono)" : "on"}`,
     `  snippets:  ${opts.snippetCount} loaded`,
@@ -278,6 +313,6 @@ export function formatDoctorReport(opts: DoctorReportOptions): string {
     `  history:   ${getHistoryFilePath(opts.configDir)}`,
     `  themes:    ${getThemesDir(opts.configDir)}`,
     `  commands:  ${getGlobalCommandsDir(opts.configDir)}`,
-  ];
+  );
   return lines.join("\n");
 }

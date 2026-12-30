@@ -125,7 +125,9 @@ export function ToastNotification({
   hovered = false,
   dismissable = false,
 }: ToastNotificationProps) {
-  const maxWidth = Math.max(16, Math.min(60, terminalWidth - 6));
+  const safeTermW = Math.max(6, terminalWidth);
+  const maxWidth = Math.max(6, Math.min(60, safeTermW - (safeTermW >= 22 ? 6 : 0), safeTermW));
+  const toastPadX = maxWidth >= 14 ? 2 : 1;
   const safeTitle = title ? (mono ? monoSanitize(title) : title) : undefined;
   const safeMessage = mono ? monoSanitize(message) : message;
   const dismissGlyph = mono ? "x" : "\u2715";
@@ -143,13 +145,15 @@ export function ToastNotification({
     : INK_SPLIT_BORDER_STYLE;
 
   const dismissEl = dismissable ? (
-    <Text
-      color={mono ? undefined : hovered ? accentColor : textMuted}
-      bold={hovered}
-      inverse={mono && hovered}
-    >
-      {` ${dismissGlyph}`}
-    </Text>
+    <Box flexShrink={0}>
+      <Text
+        color={mono ? undefined : hovered ? accentColor : textMuted}
+        bold={hovered}
+        inverse={mono && hovered}
+      >
+        {` ${dismissGlyph}`}
+      </Text>
+    </Box>
   ) : null;
 
   return (
@@ -165,7 +169,7 @@ export function ToastNotification({
       borderLeftBackgroundColor={mono ? undefined : surfaceBg}
       borderRightBackgroundColor={mono ? undefined : surfaceBg}
       backgroundColor={mono ? undefined : surfaceBg}
-      paddingX={2}
+      paddingX={toastPadX}
       flexDirection="column"
     >
       {safeTitle ? (

@@ -144,7 +144,10 @@ export function formatSessionMarkdown(opts: {
       lines.push(`- **Tool** (\`${status}\`): ${msg.text}`, "");
     } else if (msg.role === "diff") {
       const filePath = msg.path ?? "file";
-      lines.push(`### Diff: \`${filePath}\``, "", "```diff", msg.text, "```", "");
+      const backtickRuns = msg.text.match(/`+/g) ?? [];
+      const maxRun = backtickRuns.reduce((m, s) => Math.max(m, s.length), 2);
+      const fence = "`".repeat(Math.max(3, maxRun + 1));
+      lines.push(`### Diff: \`${filePath}\``, "", `${fence}diff`, msg.text, fence, "");
     } else if (msg.role === "divider") {
       lines.push("---", `*${msg.text}*`, "---", "");
     } else if (msg.role === "error") {

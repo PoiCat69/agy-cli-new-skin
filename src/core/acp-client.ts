@@ -9,6 +9,7 @@ import {
   type AgyMode,
   type AgySessionOptions,
 } from "./agy-bridge.ts";
+import { APP_VERSION } from "./version.ts";
 
 export interface AcpModelOption {
   modelId: string;
@@ -75,7 +76,7 @@ interface PendingRpc {
   timer: ReturnType<typeof setTimeout>;
 }
 
-/** Konversi diff object ACP (oldText/newText atau unified diff) ke unified diff ringkas */
+/** Konversi diff object ACP (oldText/newText atau unified diff) ke unified diff ringkas dengan LCS line diff */
 export function buildUnifiedDiffText(
   filePath: string,
   oldText?: string,
@@ -83,22 +84,91 @@ export function buildUnifiedDiffText(
 ): string {
   const oldLines = oldText === undefined ? [] : oldText.split(/\r?\n/);
   const newLines = newText === undefined ? [] : newText.split(/\r?\n/);
+  const oldStart = oldLines.length === 0 ? 0 : 1;
+  const newStart = newLines.length === 0 ? 0 : 1;
   const out: string[] = [
     `--- ${oldText === undefined ? "/dev/null" : `a/${filePath}`}`,
     `+++ ${newText === undefined ? "/dev/null" : `b/${filePath}`}`,
-    `@@ -1,${oldLines.length} +1,${newLines.length} @@`,
+    `@@ -${oldStart},${oldLines.length} +${newStart},${newLines.length} @@`,
   ];
-  const max = Math.max(oldLines.length, newLines.length);
-  for (let i = 0; i < max; i++) {
-    const o = oldLines[i];
-    const n = newLines[i];
-    if (o === n) {
-      if (o !== undefined) out.push(` ${o}`);
-    } else {
-      if (o !== undefined) out.push(`-${o}`);
-      if (n !== undefined) out.push(`+${n}`);
-    }
+
+  if (oldLines.length === 0) {
+    for (const n of newLines) out.push(`+${n}`);
+    return out.join("\n");
   }
+  if (newLines.length === 0) {
+    for (const o of oldLines) out.push(`-${o}`);
+    return out.join("\n");
+  }
+
+  // Trim matching prefix & suffix first so LCS DP only runs on the changed core
+  let prefix = 0;
+  while (prefix < oldLines.length && prefix < newLines.length && oldLines[prefix] === newLines[prefix]) {
+    prefix++;
+  }
+  let oldEnd = oldLines.length;
+  let newEnd = newLines.length;
+  while (oldEnd > prefix && newEnd > prefix && oldLines[oldEnd - 1] === newLines[newEnd - 1]) {
+    oldEnd--;
+    newEnd--;
+  }
+
+  for (let i = 0; i < prefix; i++) out.push(` ${oldLines[i]}`);
+
+  const aLen = oldEnd - prefix;
+  const bLen = newEnd - prefix;
+  if (aLen === 0) {
+    for (let j = prefix; j < newEnd; j++) out.push(`+${newLines[j]}`);
+  } else if (bLen === 0) {
+    for (let i = prefix; i < oldEnd; i++) out.push(`-${oldLines[i]}`);
+  } else if (aLen * bLen <= 250_000) {
+    // Exact bottom-up LCS DP table (typed Uint32Array for speed & low GC)
+    const stride = bLen + 1;
+    const dp = new Uint32Array((aLen + 1) * stride);
+    for (let i = aLen - 1; i >= 0; i--) {
+      const oLine = oldLines[prefix + i];
+      const rowOff = i * stride;
+      const nextRowOff = (i + 1) * stride;
+      for (let j = bLen - 1; j >= 0; j--) {
+        if (oLine === newLines[prefix + j]) {
+          dp[rowOff + j] = dp[nextRowOff + j + 1] + 1;
+        } else {
+          const down = dp[nextRowOff + j];
+          const right = dp[rowOff + j + 1];
+          dp[rowOff + j] = down >= right ? down : right;
+        }
+      }
+    }
+    let i = 0;
+    let j = 0;
+    while (i < aLen && j < bLen) {
+      if (oldLines[prefix + i] === newLines[prefix + j]) {
+        out.push(` ${oldLines[prefix + i]}`);
+        i++;
+        j++;
+      } else if (dp[(i + 1) * stride + j] >= dp[i * stride + j + 1]) {
+        out.push(`-${oldLines[prefix + i]}`);
+        i++;
+      } else {
+        out.push(`+${newLines[prefix + j]}`);
+        j++;
+      }
+    }
+    while (i < aLen) {
+      out.push(`-${oldLines[prefix + i]}`);
+      i++;
+    }
+    while (j < bLen) {
+      out.push(`+${newLines[prefix + j]}`);
+      j++;
+    }
+  } else {
+    // Huge-diff O(N) fallback to avoid memory spikes on massive generated files
+    for (let i = prefix; i < oldEnd; i++) out.push(`-${oldLines[i]}`);
+    for (let j = prefix; j < newEnd; j++) out.push(`+${newLines[j]}`);
+  }
+
+  for (let i = oldEnd; i < oldLines.length; i++) out.push(` ${oldLines[i]}`);
   return out.join("\n");
 }
 
@@ -409,6 +479,10 @@ export class AgyAcpClient {
     this.rpcTimeoutMs = opts.rpcTimeoutMs ?? 20_000;
   }
 
+  getSpawnArgs(): readonly string[] {
+    return [...this.args];
+  }
+
   onEvent(listener: (event: AcpEvent) => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
@@ -429,6 +503,11 @@ export class AgyAcpClient {
     });
     this.child = child;
 
+    // Guard against async EPIPE / ERR_STREAM_DESTROYED crashes if ACP exits mid-write
+    child.stdin.on("error", () => {
+      // Handled via child close/error events and pending RPC rejections
+    });
+
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => {
       this.stdoutBuf += chunk;
@@ -445,11 +524,17 @@ export class AgyAcpClient {
     });
 
     child.on("error", (err) => {
+      this.child = null;
       this.rejectAll(err);
       this.emit({ type: "error", message: `ACP process error: ${err.message}` });
     });
 
     child.on("close", (code) => {
+      if (this.stdoutBuf.trim()) {
+        const trailing = this.stdoutBuf;
+        this.stdoutBuf = "";
+        this.handleLine(trailing);
+      }
       this.child = null;
       this.rejectAll(new Error(`ACP closed (code ${code ?? "null"})`));
       this.emit({ type: "disconnected", code });
@@ -535,11 +620,15 @@ export class AgyAcpClient {
         this.emit({ type: "permission_request", request });
       } else {
         // Balas method tidak dikenal agar server tidak hang
-        this.writeJson({
-          jsonrpc: "2.0",
-          id: reqId,
-          error: { code: -32601, message: `Unsupported client method: ${msg.method}` },
-        });
+        try {
+          this.writeJson({
+            jsonrpc: "2.0",
+            id: reqId,
+            error: { code: -32601, message: `Unsupported client method: ${msg.method}` },
+          });
+        } catch {
+          // Abaikan jika pipe stdin ACP sudah tertutup
+        }
       }
       return;
     }
@@ -561,7 +650,7 @@ export class AgyAcpClient {
     const res = await this.request("initialize", {
       protocolVersion: 1,
       clientCapabilities: {},
-      clientInfo: { name: "agyui", version: "0.3.5" },
+      clientInfo: { name: "agyui", version: APP_VERSION },
     });
     const agentName = String(res?.agentInfo?.name ?? "Antigravity ACP");
     const agentVersion = String(res?.agentInfo?.version ?? "1.6.4");

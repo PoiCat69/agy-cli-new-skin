@@ -61,7 +61,9 @@ export function PermissionDock({
         <Text color={mono ? undefined : accent} bold>
           {`${mono ? "[!]" : "!"} Permission Required`}
         </Text>
-        <Text color={mono ? undefined : theme.text.muted}>1-3 / enter / esc</Text>
+        <Text color={mono ? undefined : theme.text.muted}>
+          {`${request.options.length > 1 ? `1-${request.options.length}` : "1"} / enter / esc`}
+        </Text>
       </Box>
       <Text color={mono ? undefined : theme.text.base} bold wrap="wrap">
         {title}

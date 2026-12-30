@@ -493,9 +493,14 @@ export function computePromptLines(opts: {
   const mono = opts.mono ?? false;
   const placeholder = opts.placeholder ?? "";
 
+  const padRow = (r: string) => {
+    const len = [...r].length;
+    return len < innerWidth ? r + " ".repeat(innerWidth - len) : r;
+  };
+
   const rawChars = [...opts.value];
   if (rawChars.length === 0) {
-    const safePlaceholder = mono ? monoSanitize(placeholder) : placeholder;
+    const safePlaceholder = (mono ? monoSanitize(placeholder) : placeholder).replace(/\t/g, "  ");
     const pChars = [...safePlaceholder];
     const fitted =
       pChars.length <= innerWidth
@@ -504,7 +509,7 @@ export function computePromptLines(opts: {
           ? pChars.slice(0, innerWidth).join("")
           : `${pChars.slice(0, innerWidth - 3).join("")}...`;
     return {
-      rows: [fitted.padEnd(innerWidth, " ")],
+      rows: [padRow(fitted)],
       totalRows: 1,
       isPlaceholder: true,
       hiddenAbove: 0,
@@ -515,8 +520,8 @@ export function computePromptLines(opts: {
   const rawCursor = Math.max(0, Math.min(rawChars.length, opts.cursorPos ?? rawChars.length));
   const beforeRaw = rawChars.slice(0, rawCursor).join("");
   const afterRaw = rawChars.slice(rawCursor).join("");
-  const beforeSafe = mono ? monoSanitize(beforeRaw) : beforeRaw;
-  const afterSafe = mono ? monoSanitize(afterRaw) : afterRaw;
+  const beforeSafe = (mono ? monoSanitize(beforeRaw) : beforeRaw).replace(/\t/g, "  ");
+  const afterSafe = (mono ? monoSanitize(afterRaw) : afterRaw).replace(/\t/g, "  ");
   const cursorChars = cursorGlyph ? [...cursorGlyph] : [];
 
   // Reconstruct logical lines while tracking exact code-point cursor row/col
@@ -575,7 +580,7 @@ export function computePromptLines(opts: {
   const totalRows = wrappedRows.length;
   if (totalRows <= maxVisibleLines) {
     return {
-      rows: wrappedRows.map((r) => r.padEnd(innerWidth, " ")),
+      rows: wrappedRows.map(padRow),
       totalRows,
       isPlaceholder: false,
       hiddenAbove: 0,
@@ -592,7 +597,7 @@ export function computePromptLines(opts: {
   const visible = wrappedRows.slice(clampedStart, clampedStart + maxVisibleLines);
 
   return {
-    rows: visible.map((r) => r.padEnd(innerWidth, " ")),
+    rows: visible.map(padRow),
     totalRows,
     isPlaceholder: false,
     hiddenAbove: clampedStart,
@@ -713,24 +718,38 @@ function buildPromptVisualMap(opts: {
   const mono = opts.mono ?? false;
   const rawChars = [...opts.value];
   const rawCursor = Math.max(0, Math.min(rawChars.length, opts.cursorPos ?? rawChars.length));
-  const beforeSafe = mono
-    ? monoSanitize(rawChars.slice(0, rawCursor).join(""))
-    : rawChars.slice(0, rawCursor).join("");
-  const afterSafe = mono
-    ? monoSanitize(rawChars.slice(rawCursor).join(""))
-    : rawChars.slice(rawCursor).join("");
   const cursorChars = cursorGlyph ? [...cursorGlyph] : [];
-  const beforeChars = [...beforeSafe];
-  const fullChars = [...beforeChars, ...cursorChars, ...[...afterSafe]];
-  const cursorStart = beforeChars.length;
-  const cursorLen = cursorChars.length;
 
-  // Track original code-point index for every visual char (-1 for inserted cursor glyph)
+  // Track exact original code-point index for every visual char (-1 for inserted cursor glyph),
+  // preserving 1-to-N mappings when monoSanitize expands a Unicode char (e.g. `→` -> `->`, `…` -> `...`).
+  const fullChars: string[] = [];
   const origIndices: number[] = [];
-  for (let i = 0; i < beforeChars.length; i++) origIndices.push(i);
-  for (let i = 0; i < cursorLen; i++) origIndices.push(-1);
-  const afterCount = fullChars.length - beforeChars.length - cursorLen;
-  for (let i = 0; i < afterCount; i++) origIndices.push(rawCursor + i);
+  let cursorStart = 0;
+
+  const expandVisualChar = (ch: string): string[] => {
+    if (ch === "\t") return [" ", " "];
+    return mono ? [...monoSanitize(ch)] : [ch];
+  };
+
+  for (let i = 0; i < rawCursor; i++) {
+    const piece = expandVisualChar(rawChars[i]);
+    for (const ch of piece) {
+      fullChars.push(ch);
+      origIndices.push(i);
+    }
+  }
+  cursorStart = fullChars.length;
+  for (const ch of cursorChars) {
+    fullChars.push(ch);
+    origIndices.push(-1);
+  }
+  for (let i = rawCursor; i < rawChars.length; i++) {
+    const piece = expandVisualChar(rawChars[i]);
+    for (const ch of piece) {
+      fullChars.push(ch);
+      origIndices.push(i);
+    }
+  }
 
   // Build logical lines preserving source indices & each line's starting offset
   const logicalLines: PromptVisualRow[] = [{ cells: [], lineStartOrig: 0 }];
@@ -1034,12 +1053,59 @@ export function openInExternalEditor(
     // Ignore if stdin doesn't support raw mode toggle
   }
 
+  const quoteWinCmdArg = (s: string) => `"${s.replace(/"/g, '""')}"`;
+
+  const resolveWindowsBatchShim = (cmd: string): string | null => {
+    if (/\.(cmd|bat)$/i.test(cmd)) {
+      if (path.isAbsolute(cmd) || fs.existsSync(cmd)) return cmd;
+    }
+    try {
+      const whereRes = spawnSync("where", [cmd], {
+        stdio: "pipe",
+        windowsHide: true,
+        encoding: "utf8",
+        timeout: 1500,
+      });
+      if (whereRes.status !== 0 || !whereRes.stdout) return null;
+      const lines = whereRes.stdout
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      return lines.find((p) => /\.(cmd|bat)$/i.test(p)) ?? null;
+    } catch {
+      return null;
+    }
+  };
+
+  const spawnWindowsBatch = (batchPath: string, args: string[]) => {
+    const cmdLine = `"${[quoteWinCmdArg(batchPath), ...args.map(quoteWinCmdArg)].join(" ")}"`;
+    return spawnSync(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", cmdLine], {
+      stdio: "inherit",
+      windowsVerbatimArguments: true,
+    });
+  };
+
   let res: ReturnType<typeof spawnSync>;
   try {
-    res = spawnSync(spec.command, [...spec.args, tmpFile], {
-      stdio: "inherit",
-      shell: process.platform === "win32" && /\.(cmd|bat)$/i.test(spec.command),
-    });
+    const allArgs = [...spec.args, tmpFile];
+    if (process.platform === "win32" && /\.(cmd|bat)$/i.test(spec.command)) {
+      const resolved = resolveWindowsBatchShim(spec.command) ?? spec.command;
+      res = spawnWindowsBatch(resolved, allArgs);
+    } else {
+      res = spawnSync(spec.command, allArgs, {
+        stdio: "inherit",
+      });
+      const errCode = (res.error as NodeJS.ErrnoException | undefined)?.code;
+      if (
+        process.platform === "win32" &&
+        (errCode === "ENOENT" || errCode === "EINVAL")
+      ) {
+        const batchShim = resolveWindowsBatchShim(spec.command);
+        if (batchShim) {
+          res = spawnWindowsBatch(batchShim, allArgs);
+        }
+      }
+    }
   } catch (err) {
     res = { error: err instanceof Error ? err : new Error(String(err)), status: 1 } as ReturnType<typeof spawnSync>;
   } finally {

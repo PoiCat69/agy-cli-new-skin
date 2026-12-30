@@ -16,7 +16,10 @@ import { PermissionDock } from "../src/components/PermissionDock.tsx";
 import { PromptBox } from "../src/components/PromptBox.tsx";
 import { ModalPicker } from "../src/components/Selectors.tsx";
 import { Sidebar } from "../src/components/Sidebar.tsx";
+import type { AgySessionOptions } from "../src/core/agy-bridge.ts";
 import { resolveNamedTheme } from "../src/core/themes.ts";
+import { APP_VERSION } from "../src/core/version.ts";
+import { displayWidth } from "../src/core/text-width.ts";
 
 function renderToString(element: React.ReactElement, columns = 100, rows = 30): string {
   let output = "";
@@ -355,11 +358,14 @@ test("UI Ink regression: inline ModalPicker in --mini, narrow Sidebar tabs, mid-
 function createInteractiveStreams(columns = 100, rows = 30) {
   let frames = "";
   let lastFrame = "";
+  let lastNonEmptyFrame = "";
   const stdout = new Writable({
     write(chunk, _enc, cb) {
       const s = chunk.toString();
       frames += s;
       lastFrame = s;
+      const plain = stripAnsi(s);
+      if (plain.trim().length > 0) lastNonEmptyFrame = plain;
       cb();
     },
   }) as Writable & { columns: number; rows: number; isTTY: boolean };
@@ -384,9 +390,11 @@ function createInteractiveStreams(columns = 100, rows = 30) {
     getAll: () => stripAnsi(frames),
     getRaw: () => frames,
     getLatest: () => stripAnsi(lastFrame),
+    getLastNonEmpty: () => lastNonEmptyFrame,
     clear: () => {
       frames = "";
       lastFrame = "";
+      lastNonEmptyFrame = "";
     },
   };
 }
@@ -1124,8 +1132,8 @@ test("UI regression: SGR mouse hover, click tabs, mode/model/sparkline reactivit
   assert.equal(/[^\t\r\n\x20-\x7e]/.test(stripAnsi(monoHoverOut)), false);
   assert.equal(stripAnsi(monoHoverOut).includes("[r]"), true);
 
-  // 2. Interactive SGR mouse events against live App (cols=100, rows=30 -> sidebarWidth=42, mainWidth=58)
-  const io = createInteractiveStreams(100, 30);
+  // 2. Interactive SGR mouse events against live App (cols=110 >= 108 inline threshold, rows=30 -> sidebarWidth=42, mainWidth=68)
+  const io = createInteractiveStreams(110, 30);
   const inst = render(
     <App
       disableAcp
@@ -1147,53 +1155,51 @@ test("UI regression: SGR mouse hover, click tabs, mode/model/sparkline reactivit
   try {
     await new Promise((r) => setTimeout(r, 40));
 
-    // Sidebar starts at x = 59 (1-based). contentX=0 is x=61.
-    // Moving mouse over sparkline (row 12 in no-context, no-usageGroups layout:
-    // y=1 pad, y=2 tabs, y=3 blank, y=4 title, y=5 mode·effort·diff, y=6 model, y=7 transport,
-    // y=8 thinking, y=9 blank, y=10 Quota, y=11 Loading..., y=12 sparkline)
+    // Sidebar starts at x = 69 (1-based). Top SessionTabBar shifts all Sidebar Y coordinates by +1.
+    // Moving mouse over sparkline (row 13 in no-context, no-usageGroups layout)
     io.clear();
-    io.stdin.write("\x1b[<35;62;12M");
+    io.stdin.write("\x1b[<35;72;13M");
     await waitFor(() => io.getAll().includes("Quota \u00b7"));
     // Ensure mouse escape sequences never leaked into prompt input
     assert.equal(io.getAll().includes("[<35"), false);
 
-    // Clicking `thinking` row (y=8, x=62) toggles hidden (default) -> visible
+    // Clicking `thinking` row (y=9, x=72) toggles hidden (default) -> visible
     io.clear();
-    io.stdin.write("\x1b[<0;62;8M");
+    io.stdin.write("\x1b[<0;72;9M");
     await waitFor(() => io.getAll().includes("thinking: visible"));
 
-    // Hovering title (y=4) shows "sessions" hint
+    // Hovering title (y=5) shows "sessions" hint
     io.clear();
-    io.stdin.write("\x1b[<35;62;4M");
+    io.stdin.write("\x1b[<35;72;5M");
     await waitFor(() => io.getAll().includes("sessions"));
 
-    // Clicking `mode` (`Build`, y=5, x=61) toggles mode to `Plan`
+    // Clicking `mode` (`Build`, y=6, x=71) toggles mode to `Plan`
     io.clear();
-    io.stdin.write("\x1b[<0;61;5M");
+    io.stdin.write("\x1b[<0;71;6M");
     await waitFor(() => io.getAll().includes("Plan"));
 
-    // Clicking `model` (y=6, x=62) opens Model Picker modal; clicking outside (x=2, y=2) closes it
+    // Clicking `model` (y=7, x=72) opens Model Picker modal; clicking outside (x=2, y=2) closes it
     io.clear();
-    io.stdin.write("\x1b[<0;62;6M");
+    io.stdin.write("\x1b[<0;72;7M");
     await waitFor(() => io.getAll().includes("Select Model"));
     io.clear();
     io.stdin.write("\x1b[<0;2;2M");
     await new Promise((r) => setTimeout(r, 40));
     assert.equal(io.getAll().includes("Select Model"), false);
 
-    // Clicking `agents` tab (y=2, contentX=7..14 -> x=68..75) switches to Agent View
+    // Clicking `agents` tab (y=3, contentX=7..14 -> x=78..85) switches to Agent View
     io.clear();
-    io.stdin.write("\x1b[<0;70;2M");
+    io.stdin.write("\x1b[<0;80;3M");
     await waitFor(() => io.getAll().includes("Agent View"));
 
-    // Clicking `shell` tab (y=2, contentX=16..22 -> x=77..83) switches & focuses shell
+    // Clicking `shell` tab (y=3, contentX=16..22 -> x=87..93) switches & focuses shell
     io.clear();
-    io.stdin.write("\x1b[<0;78;2M");
+    io.stdin.write("\x1b[<0;88;3M");
     await waitFor(() => io.getAll().includes("Shell (focused)"));
 
-    // Clicking `info` tab (y=2, contentX=0..5 -> x=61..66) returns to info pane
+    // Clicking `info` tab (y=3, contentX=0..5 -> x=71..76) returns to info pane
     io.clear();
-    io.stdin.write("\x1b[<0;62;2M");
+    io.stdin.write("\x1b[<0;72;3M");
     await waitFor(() => io.getAll().includes("Quota"));
   } finally {
     inst.unmount();
@@ -1372,7 +1378,7 @@ test("UI regression: Sidebar & PromptBox thinking effort stay synced across ACP 
     // Allow any trailing notifications to settle and confirm effort was NOT overwritten to high
     await new Promise((r) => setTimeout(r, 80));
     io.clear();
-    io.stdin.write("\x1b[<35;85;4M"); // hover title to force fresh frame check
+    io.stdin.write("\x1b[<35;85;5M"); // hover title (shifted +1 by SessionTabBar) to force fresh frame check
     await waitFor(() => io.getAll().includes("sessions"));
     const settled = io.getAll();
     assert.equal(settled.includes("Plan \u00b7 low \u00b7 unified"), true);
@@ -1434,7 +1440,7 @@ test("UI regression: hide/show thinking sequence (/thinking & Ctrl+O) and clampe
     onEvent({ type: "turn_done" });
   };
 
-  const io = createInteractiveStreams(100, 24);
+  const io = createInteractiveStreams(110, 24);
   const inst = render(
     <App
       disableAcp
@@ -1474,7 +1480,7 @@ test("UI regression: hide/show thinking sequence (/thinking & Ctrl+O) and clampe
     await waitFor(() => io.getAll().includes("thinking: hidden"));
     await new Promise((r) => setTimeout(r, 40));
     io.clear();
-    io.stdin.write("\x1b[<35;62;4M"); // hover title to capture fresh frame
+    io.stdin.write("\x1b[<35;72;5M"); // hover title (shifted +1 by SessionTabBar) to capture fresh frame
     await waitFor(() => io.getAll().includes("sessions"));
     const hiddenFrame = io.getAll();
     assert.equal(hiddenFrame.includes("SECRET_REASONING_CHAIN_XYZ"), false);
@@ -2117,7 +2123,7 @@ test("UI v0.3: [#N copy], /copy code N, /find, /export, custom snippet, /doctor,
     // /doctor
     io.clear();
     await typeAndEnter(io.stdin, "/doctor");
-    await waitFor(() => stripAnsi(io.getAll()).includes("agyui Doctor (v0.3.5)"));
+    await waitFor(() => stripAnsi(io.getAll()).includes(`agyui Doctor (v${APP_VERSION})`));
 
     // F1 opens ShortcutsModal, Esc closes
     io.clear();
@@ -2129,10 +2135,9 @@ test("UI v0.3: [#N copy], /copy code N, /find, /export, custom snippet, /doctor,
     // Right-click Sidebar modified file row opens PreviewModal with git diff
     // Sidebar starts at x = 120 - 40 + 1 = 81 (or sidebarWidth clamped to 36 -> x=85)
     // Let's compute exact right-click coordinates from Sidebar layout (with hasContext=false):
-    // Y=1 tabs, 3 title, 4 mode/effort/diff, 5 model, 6 transport, 7 thinking, 9 quota_header,
-    // 10 "Loading agy usage...", 11 sparkline, 13 mcp_header, 14 "No MCP servers", 16 Modified(1), 17 modified item (1-based y=18)
+    // Y=1 SessionTabBar, Y=2.. Sidebar (modified item at 1-based y=19)
     io.clear();
-    io.stdin.write("\x1b[<2;90;18M"); // Right-click button=2 at col 90, row 18
+    io.stdin.write("\x1b[<2;90;19M"); // Right-click button=2 at col 90, row 19
     await waitFor(() => stripAnsi(io.getAll()).includes("Diff: src/App.tsx"));
     await waitFor(() => stripAnsi(io.getAll()).includes("+after"));
   } finally {
@@ -2453,10 +2458,15 @@ test("UI regression: PromptBox hover feedback for tab_mode & input area, plus li
     assert.ok(modelPos.row > 0, "Could not find gemini-helium in Home footer");
     assert.ok(tabModePos.row > 0, "Could not find tab mode in Home footer");
 
-    // Hover text box input area -> swaps surface from baseBgAnsi to hoverBgAnsi
+    // Hover text box input area -> swaps PromptBox surface from baseBgAnsi to hoverBgAnsi
+    // (top SessionTabBar's active `New session` tab still uses baseBgAnsi, so check the PromptBox line itself)
     io.clear();
     io.stdin.write(`\x1b[<35;${placeholderPos.col + 4};${placeholderPos.row}M`);
-    await waitFor(() => io.getRaw().includes(hoverBgAnsi) && !io.getRaw().includes(baseBgAnsi));
+    await waitFor(() => {
+      const rawLines = io.getRaw().split(/\r?\n/);
+      const pLine = rawLines.find((l) => stripAnsi(l).includes("Ask AGY anything"));
+      return Boolean(pLine && pLine.includes(hoverBgAnsi) && !pLine.includes(baseBgAnsi));
+    });
 
     // Type "hello world", then click between "hello" and "world" (col + 6) and insert "X"
     io.clear();
@@ -2520,9 +2530,10 @@ test("UI FR-10: universal mouse coverage (Toast, BottomBar, Preflight+Sidebar, M
   const planAccent = fgTrueColor(theme.hue.purple["400"]);
 
   const getLatestFrame = (io: ReturnType<typeof createInteractiveStreams>) =>
-    stripAnsi(io.getAll()).split(/\r?\n/).slice(-rows).join("\n");
+    io.getLastNonEmpty() || stripAnsi(io.getAll()).split(/\r?\n/).slice(-rows).join("\n");
   const makeFinder = (io: ReturnType<typeof createInteractiveStreams>) => (needle: string) => {
-    const lines = stripAnsi(io.getAll()).split(/\r?\n/);
+    const src = io.getLastNonEmpty() || stripAnsi(io.getAll());
+    const lines = src.replace(/\r?\n$/, "").split(/\r?\n/);
     const frameStart = Math.max(0, lines.length - rows);
     for (let i = lines.length - 1; i >= frameStart; i--) {
       const tail = lines[i].length > cols ? lines[i].slice(-cols) : lines[i];
@@ -2796,8 +2807,10 @@ test("UI FR-10: universal mouse coverage (Toast, BottomBar, Preflight+Sidebar, M
 
       // Click jump-to-bottom pill (`[scrolled -...L · PgDn or click to bottom]`)
       await new Promise((r) => setTimeout(r, 30));
+      const jumpPosAfter = findS("scrolled -");
+      assert.ok(jumpPosAfter.row > 0, "Expected jump-to-bottom pill after collapsing thinking");
       ioSess.clear();
-      ioSess.stdin.write(`\x1b[<0;${jumpPos.col + 4};${jumpPos.row}M`);
+      ioSess.stdin.write(`\x1b[<0;${jumpPosAfter.col + 4};${jumpPosAfter.row}M`);
       await waitFor(() => ioSess.getAll().length > 0 && !getLatestFrame(ioSess).includes("scrolled -"));
 
       // Scrollbar click at row 6 (below floating toast) & drag down to bottom
@@ -3279,6 +3292,1181 @@ test("UI Plan & Build: Tab toggle, assistant mode footer, clickable handoff bar 
     io.clear();
     io.stdin.write("\t");
     await waitFor(() => getLatest().includes("Mode switched: Plan"));
+  } finally {
+    inst.unmount();
+  }
+});
+
+test("UI regression & PRD compliance: Ctrl+F click autocomplete recovery, Find paste, ModalPicker scroll after hover, short-terminal PreviewModal, live thinking chip click, hover toast queue & Math/Mermaid mono", async () => {
+  const darkTheme = resolveNamedTheme("agy-opencode", "dark", "root");
+
+  // 1. Static MarkdownView Math & Mermaid + Sidebar --mono ASCII safety
+  const richMd = [
+    "Inline $\\alpha + \\beta = x^2$ and cost $5.",
+    "",
+    "$$",
+    "\\frac{\\pi}{2} \\ge \\sqrt{x^2 + 1}",
+    "$$",
+    "",
+    "```mermaid",
+    "flowchart LR",
+    "A[Input] --> B[Output]",
+    "```",
+  ].join("\n");
+  const richColor = stripAnsi(
+    renderToString(
+      <MarkdownView content={richMd} maxWidth={70} theme={darkTheme} mono={false} />,
+      70,
+      24,
+    ),
+  );
+  assert.equal(richColor.includes("\u03b1 + \u03b2 = x\u00b2"), true);
+  assert.equal(richColor.includes("$5"), true);
+  assert.equal(richColor.includes("(\u03c0)/(2) \u2265 \u221a(x\u00b2 + 1)"), true);
+  assert.equal(richColor.includes("[Input] \u2500\u25b8 [Output]"), true);
+  assert.equal(richColor.includes("[#1 copy]"), true);
+
+  const richMono = stripAnsi(
+    renderToString(
+      <MarkdownView content={richMd} maxWidth={70} theme={darkTheme} mono />,
+      70,
+      24,
+    ),
+  );
+  assert.equal(/[^\t\r\n\x20-\x7e]/.test(richMono), false);
+  assert.equal(richMono.includes("[Input] --> [Output]"), true);
+
+  const monoSidebar = stripAnsi(
+    renderToString(
+      <Sidebar
+        width={42}
+        height={24}
+        paneMode="sidebar"
+        sessionTitle="Session — Test"
+        titleShimmerActive={false}
+        agyMode="Build"
+        modelLabel="Gemini — Pro"
+        effortLabel="high"
+        diffMode="unified"
+        transportLabel="acp · v1.6.4"
+        contextUsed={1000}
+        contextSize={10000}
+        usageGroups={[
+          {
+            name: "Models · Tier",
+            buckets: [{ id: "b1", name: "5h · win", window: "5h\u00b7win", remainingFraction: 0.7 }],
+          },
+        ]}
+        usageHistory={[0.7, 0.8]}
+        mcpServers={[{ name: "obs—vault", type: "stdio", status: "enabled", command: "obs" }]}
+        modifiedFiles={[{ path: "src/App.tsx", additions: 12, deletions: 3 }]}
+        conversations={[]}
+        selectedConversationIdx={0}
+        shellEntries={[]}
+        shellInput="echo \u2014hi"
+        shellFocused={false}
+        shellScrollOffset={0}
+        theme={darkTheme}
+        accentColor={darkTheme.hue.blue["400"]}
+        animations={false}
+        mono
+      />,
+      42,
+      24,
+    ),
+  );
+  assert.equal(/[^\t\r\n\x20-\x7e]/.test(monoSidebar), false, "Sidebar --mono must emit pure 7-bit ASCII");
+  assert.equal(monoSidebar.includes("+12 -3"), true, "Modified file additions/deletions must be grouped together");
+
+  // 2. Short-terminal (100x24) interactive test:
+  //    - Ctrl+F paste -> FindBar
+  //    - Clicking PromptBox after Ctrl+F closes FindBar AND keeps `/` autocomplete working
+  //    - Hovering ModalPicker item 0 then arrowing down 14 times scrolls selection into view (not frozen!)
+  //    - Hovering Toast + triggering a second notice queues it (+1 more) and click advances to it
+  const cols = 100;
+  const rows = 24;
+  let releaseThinking: (() => void) | null = null;
+  const scripted = async (_prompt: string, _opts: any, onEvent: any) => {
+    onEvent({ type: "reasoning_delta", text: "LIVE_SECRET_REASONING_TOKEN" });
+    await new Promise<void>((res) => {
+      releaseThinking = res;
+    });
+    onEvent({ type: "text_delta", text: "Done." });
+    onEvent({ type: "turn_done" });
+  };
+  const io = createInteractiveStreams(cols, rows);
+  const inst = render(
+    <App
+      disableAcp
+      disableControlPlane
+      initialSidebar="hide"
+      initialAnimations={false}
+      fallbackStreamRunner={scripted}
+    />,
+    {
+      stdout: io.stdout as unknown as NodeJS.WriteStream,
+      stdin: io.stdin as unknown as NodeJS.ReadStream,
+      patchConsole: false,
+      exitOnCtrlC: false,
+      interactive: true,
+    },
+  );
+  const findPos = (needle: string) => {
+    const lines = stripAnsi(io.getAll()).split(/\r?\n/);
+    const frameStart = Math.max(0, lines.length - rows);
+    for (let i = lines.length - 1; i >= frameStart; i--) {
+      const tail = lines[i].length > cols ? lines[i].slice(-cols) : lines[i];
+      const idx = tail.indexOf(needle);
+      if (idx >= 0) return { row: i - frameStart + 1, col: idx + 1, line: tail };
+    }
+    return { row: -1, col: -1, line: "" };
+  };
+  const getLatest = () => stripAnsi(io.getAll()).split(/\r?\n/).slice(-rows).join("\n");
+
+  try {
+    await waitFor(() => getLatest().includes("Ask AGY anything"));
+
+    // 2a. Hover ToastNotification -> trigger /diff notice while hovered -> shows `+1 more` -> click advances
+    const toastPos = findPos("Theme: agy-opencode");
+    assert.ok(toastPos.row > 0, "Expected startup toast");
+    io.stdin.write(`\x1b[<35;${toastPos.col + 2};${toastPos.row}M`); // hover toast
+    await new Promise((r) => setTimeout(r, 30));
+    io.stdin.write("\t"); // Tab switches mode -> fires notice while toast is hovered
+    await waitFor(() => getLatest().includes("+1 more"));
+    io.clear();
+    io.stdin.write(`\x1b[<0;${toastPos.col + 2};${toastPos.row}M`); // click dismiss -> advances to queued toast
+    await waitFor(() => getLatest().includes("Mode switched: Plan"));
+    // Dismiss second toast cleanly
+    const toast2 = findPos("Mode switched: Plan");
+    if (toast2.row > 0) {
+      io.stdin.write(`\x1b[<0;${toast2.col + 2};${toast2.row}M`);
+      await new Promise((r) => setTimeout(r, 30));
+    }
+
+    // 2b. Open /theme on 24-row terminal -> hover option 0 -> arrow Down 14 times -> must scroll past first page
+    await typeAndEnter(io.stdin, "/theme");
+    await waitFor(() => getLatest().includes("Themes (") && getLatest().includes("agy-opencode"));
+    const firstOpt = findPos("agy-opencode");
+    assert.ok(firstOpt.row > 0, "Expected agy-opencode option in theme picker");
+    io.stdin.write(`\x1b[<35;${firstOpt.col + 1};${firstOpt.row}M`); // hover locks modalWindowStart=0
+    await new Promise((r) => setTimeout(r, 30));
+    for (let i = 0; i < 14; i++) {
+      io.stdin.write("\x1b[B"); // Down arrow
+    }
+    await waitFor(() => getLatest().includes("Current: github") || getLatest().includes("Current: gruvbox") || getLatest().includes("Current: flexoki"));
+    // Selected theme from page 2 must be visibly rendered in the options list (not stuck showing items 0..4)
+    const afterDown = getLatest();
+    assert.equal(
+      afterDown.includes("gruvbox") || afterDown.includes("github") || afterDown.includes("flexoki"),
+      true,
+      "Keyboard Down arrow after mouse hover must scroll ModalPicker window",
+    );
+    io.stdin.write("\x1b"); // Esc closes /theme
+    await waitFor(() => getLatest().includes("Ask AGY anything"));
+
+    // 2c. Open 25-line paste chip PreviewModal on 24-row terminal -> `e expand inline` stays visible & clickable!
+    const bigPaste = Array.from({ length: 25 }, (_, i) => `P_LINE_${i + 1}`).join("\n");
+    io.stdin.write(`\x1b[200~${bigPaste}\x1b[201~`);
+    await waitFor(() => getLatest().includes("[Pasted 25 lines]"));
+    const chipPos = findPos("[Pasted 25 lines]");
+    assert.ok(chipPos.row > 0, "Expected [Pasted 25 lines] chip");
+    io.clear();
+    io.stdin.write(`\x1b[<0;${chipPos.col + 3};${chipPos.row}M`);
+    await waitFor(() => getLatest().includes("e expand inline"));
+    const expBtn = findPos("e expand inline");
+    assert.ok(expBtn.row > 0 && expBtn.row <= rows, "Expected e expand inline visible inside 24-row terminal");
+    io.stdin.write("\x1b"); // close preview
+    await waitFor(() => !getLatest().includes("e expand inline"));
+    io.stdin.write("\x15"); // Ctrl+U clear prompt
+    await waitFor(() => getLatest().includes("Ask AGY anything"));
+
+    // 2d. Start a turn with live streaming reasoning -> click LIVE thinking chip to reveal reasoning!
+    await typeAndEnter(io.stdin, "hello");
+    await waitFor(() => getLatest().includes("Thinking \u00b7 Ctrl+O"));
+    const liveChip = findPos("Thinking \u00b7 Ctrl+O");
+    assert.ok(liveChip.row > 0, "Expected live streaming thinking chip");
+    io.clear();
+    io.stdin.write(`\x1b[<0;${liveChip.col + 2};${liveChip.row}M`);
+    await waitFor(() => getLatest().includes("LIVE_SECRET_REASONING_TOKEN"));
+    if (releaseThinking) (releaseThinking as () => void)();
+    await waitFor(() => getLatest().includes("Done."));
+
+    // 2e. Ctrl+F paste goes into FindBar, then clicking PromptBox closes FindBar AND keeps `/` autocomplete working!
+    io.stdin.write("\x06"); // Ctrl+F
+    await waitFor(() => getLatest().includes("Find:"));
+    io.stdin.write("\x1b[200~Done\x1b[201~");
+    await waitFor(() => getLatest().includes("Find: Done"));
+
+    const promptRow = findPos("Ask AGY anything");
+    assert.ok(promptRow.row > 0, "Expected PromptBox placeholder in Session");
+    io.clear();
+    io.stdin.write(`\x1b[<0;${promptRow.col + 2};${promptRow.row}M`);
+    await waitFor(() => io.getAll().length > 0 && !getLatest().includes("Find: Done"));
+
+    // Typing `/` MUST open Slash Commands autocomplete (proves findInputFocused was cleanly cleared!)
+    io.clear();
+    io.stdin.write("/mo");
+    await waitFor(() => getLatest().includes("Slash Commands") && getLatest().includes("/model"));
+  } finally {
+    if (releaseThinking) (releaseThinking as () => void)();
+    inst.unmount();
+  }
+});
+
+test("UI regression (round 2): Home Ctrl+F never freezes input, blockquote highlight stays single-line, narrow ModalPicker clicks stay aligned, emoji Backspace & runtime /mini alt-screen", async () => {
+  const darkTheme = resolveNamedTheme("agy-opencode", "dark", "root");
+
+  // 1. MarkdownView blockquote Ctrl+F highlight stays on 1 line (not stacked vertically into 3!)
+  const bqOut = stripAnsi(
+    renderToString(
+      <MarkdownView
+        content="> hello world foo"
+        maxWidth={60}
+        theme={darkTheme}
+        highlightQuery="world"
+      />,
+      60,
+      10,
+    ),
+  );
+  const nonEmptyBqLines = bqOut.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  assert.equal(nonEmptyBqLines.length, 1, `Blockquote highlight must stay 1 line, got:\n${bqOut}`);
+  assert.equal(nonEmptyBqLines[0].includes("hello world foo"), true);
+
+  // 2. Interactive test at narrow 44x24:
+  //    - Home Ctrl+F shows notice and NEVER freezes typing in Home PromptBox
+  //    - Narrow /theme subtitle stays 1 line so clicking option row 2 selects option index 1 (dracula/aura/etc., not off-by-1!)
+  //    - Emoji backspace in ModalPicker leaves zero lone surrogates
+  //    - Runtime /mini emits `\x1b[?1049l` to restore native scrollback
+  const cols = 44;
+  const rows = 24;
+  const io = createInteractiveStreams(cols, rows);
+  const inst = render(
+    <App
+      disableAcp
+      disableControlPlane
+      initialSidebar="hide"
+      initialAnimations={false}
+    />,
+    {
+      stdout: io.stdout as unknown as NodeJS.WriteStream,
+      stdin: io.stdin as unknown as NodeJS.ReadStream,
+      patchConsole: false,
+      exitOnCtrlC: false,
+      interactive: true,
+    },
+  );
+  const getLatest = () => stripAnsi(io.getAll()).split(/\r?\n/).slice(-rows).join("\n");
+  const findPos = (needle: string) => {
+    const lines = stripAnsi(io.getAll()).split(/\r?\n/);
+    const frameStart = Math.max(0, lines.length - rows);
+    for (let i = lines.length - 1; i >= frameStart; i--) {
+      const tail = lines[i].length > cols ? lines[i].slice(-cols) : lines[i];
+      const idx = tail.indexOf(needle);
+      if (idx >= 0) return { row: i - frameStart + 1, col: idx + 1, line: tail };
+    }
+    return { row: -1, col: -1, line: "" };
+  };
+
+  try {
+    await waitFor(() => getLatest().includes("Ask AGY anything"));
+
+    // 2a. Ctrl+F on Home screen shows helpful notice and keeps Home PromptBox responsive!
+    io.clear();
+    io.stdin.write("\x06"); // Ctrl+F
+    await waitFor(() => getLatest().includes("No messages to search yet"));
+    io.stdin.write("ok");
+    await waitFor(() => getLatest().includes("ok"));
+    io.stdin.write("\x15"); // Ctrl+U clear
+    await waitFor(() => getLatest().includes("Ask AGY anything"));
+
+    // 2b. Narrow 44-col /theme modal: subtitle truncates to 1 line, clicking `opencode-classic` selects it accurately
+    await typeAndEnter(io.stdin, "/theme");
+    await waitFor(() => getLatest().includes("Themes (") && getLatest().includes("opencode-classic"));
+    // Emoji backspace in filter query must cleanly remove the whole code point without leaving a lone surrogate
+    io.stdin.write("x\u{1F680}");
+    await waitFor(() => getLatest().includes("> x\u{1F680}"));
+    io.stdin.write("\x7f"); // Backspace removes 🚀 cleanly
+    io.stdin.write("\x7f"); // Backspace removes x
+    await waitFor(() => getLatest().includes("opencode-classic"));
+    const opt2 = findPos("opencode-classic");
+    assert.ok(opt2.row > 0, "Expected opencode-classic visible in 44-col /theme modal");
+    io.clear();
+    io.stdin.write(`\x1b[<0;${opt2.col + 1};${opt2.row}M`);
+    await waitFor(() => getLatest().includes("Theme: opencode-classic"));
+
+    // 2c. Runtime `/mini` emits `\x1b[?1049l` to exit alt-screen so native scrollback works
+    io.clear();
+    await typeAndEnter(io.stdin, "/mini");
+    await waitFor(() => io.getRaw().includes("\x1b[?1049l") && io.getAll().includes("agy mini"));
+  } finally {
+    inst.unmount();
+  }
+});
+
+test("UI regression (round 3): Sidebar UTF-16 emoji padding & height clipping, narrow App (<29 cols) zero overflow, FR-09 wiring & /agents /plugins /server /doctor & synchronous cleanup", async () => {
+  const darkTheme = resolveNamedTheme("agy-opencode", "dark", "root");
+
+  // 1. Sidebar display-width padding (`padRightCols`) keeps hovered emoji (2-col) & astral (1-col) rows exact-width
+  const emojiSidebarOut = stripAnsi(
+    renderToString(
+      <Sidebar
+        width={34}
+        height={24}
+        paneMode="sidebar"
+        sessionTitle={"\u{1F680} Deploy"}
+        titleShimmerActive={false}
+        agyMode="Build"
+        modelLabel="Gemini Neon"
+        effortLabel="high"
+        diffMode="unified"
+        transportLabel="acp"
+        contextUsed={0}
+        contextSize={0}
+        usageGroups={[]}
+        usageHistory={[0.5]}
+        mcpServers={[]}
+        modifiedFiles={[]}
+        conversations={[]}
+        selectedConversationIdx={0}
+        shellEntries={[]}
+        shellInput=""
+        shellFocused={false}
+        shellScrollOffset={0}
+        theme={darkTheme}
+        accentColor={darkTheme.hue.blue["400"]}
+        hoveredTarget={{ kind: "title" }}
+        animations={false}
+      />,
+      34,
+      24,
+    ),
+  );
+  const titleLine = emojiSidebarOut.split(/\r?\n/).find((l) => l.includes("\u{1F680} Deploy") && l.includes("sessions"));
+  assert.ok(titleLine, `Expected hovered emoji title row with intact 'sessions', got:\n${emojiSidebarOut}`);
+  // `🚀` occupies 2 terminal cells + 7 (` Deploy`) + 13 spaces + 8 (`sessions`) = 30 cells (= 29 code points)
+  const trimmedTitle = titleLine!.trim();
+  assert.equal([...trimmedTitle].length, 29, `Expected 29 code points (30 display cells with 2-col emoji), got ${[...trimmedTitle].length}: "${trimmedTitle}"`);
+
+  // Also test 1-cell astral Unicode (U+1D465 `𝑥`: UTF-16 length 2, display width 1) to verify no UTF-16 padEnd drift
+  const astralSidebarOut = stripAnsi(
+    renderToString(
+      <Sidebar
+        width={34}
+        height={24}
+        paneMode="sidebar"
+        sessionTitle={"\u{1D465} Deploy"}
+        titleShimmerActive={false}
+        agyMode="Build"
+        modelLabel="Gemini Neon"
+        effortLabel="high"
+        diffMode="unified"
+        transportLabel="acp"
+        contextUsed={0}
+        contextSize={0}
+        usageGroups={[]}
+        usageHistory={[0.5]}
+        mcpServers={[]}
+        modifiedFiles={[]}
+        conversations={[]}
+        selectedConversationIdx={0}
+        shellEntries={[]}
+        shellInput=""
+        shellFocused={false}
+        shellScrollOffset={0}
+        theme={darkTheme}
+        accentColor={darkTheme.hue.blue["400"]}
+        hoveredTarget={{ kind: "title" }}
+        animations={false}
+      />,
+      34,
+      24,
+    ),
+  );
+  const astralLine = astralSidebarOut.split(/\r?\n/).find((l) => l.includes("\u{1D465} Deploy") && l.includes("sessions"));
+  assert.ok(astralLine, `Expected hovered astral title row with 'sessions', got:\n${astralSidebarOut}`);
+  assert.equal([...astralLine!.trim()].length, 30, `Expected 30 code points for 1-col astral char (no UTF-16 drift)`);
+
+  // 2. Sidebar enforces `height={height} overflow="hidden"` so short terminals never overflow vertically
+  const shortSidebarOut = stripAnsi(
+    renderToString(
+      <Sidebar
+        width={42}
+        height={10}
+        paneMode="sidebar"
+        sessionTitle="Short Terminal"
+        titleShimmerActive={false}
+        agyMode="Build"
+        modelLabel="Gemini Neon"
+        effortLabel="high"
+        diffMode="unified"
+        transportLabel="acp"
+        contextUsed={5000}
+        contextSize={100000}
+        usageGroups={[
+          {
+            name: "Gemini Models",
+            buckets: [
+              { id: "d", name: "Daily", window: "daily", remainingFraction: 0.7 },
+              { id: "w", name: "Weekly", window: "weekly", remainingFraction: 0.4 },
+            ],
+          },
+        ]}
+        usageHistory={[0.7, 0.5]}
+        mcpServers={[
+          { name: "alpha", type: "stdio", status: "enabled", command: "alpha" },
+          { name: "beta", type: "stdio", status: "disabled", command: "beta" },
+        ]}
+        modifiedFiles={[{ path: "src/App.tsx", additions: 5, deletions: 1 }]}
+        conversations={[]}
+        selectedConversationIdx={0}
+        shellEntries={[]}
+        shellInput=""
+        shellFocused={false}
+        shellScrollOffset={0}
+        theme={darkTheme}
+        accentColor={darkTheme.hue.blue["400"]}
+        animations={false}
+      />,
+      42,
+      10,
+    ),
+  );
+  const shortLines = shortSidebarOut.replace(/\r?\n$/, "").split(/\r?\n/);
+  assert.equal(shortLines.length <= 10, true, `Expected Sidebar height <= 10 rows, got ${shortLines.length}`);
+
+  // 3. Narrow App (< 29 cols) with visible Sidebar must never overflow horizontally (`mainWidth + sidebarWidth <= cols`)
+  for (const narrowCols of [20, 24, 28]) {
+    const narrowAppOut = stripAnsi(
+      renderToString(
+        <App
+          disableAcp
+          disableControlPlane
+          initialSidebar="show"
+          initialAnimations={false}
+        />,
+        narrowCols,
+        14,
+      ),
+    );
+    for (const line of narrowAppOut.split(/\r?\n/)) {
+      assert.equal(
+        [...line].length <= narrowCols,
+        true,
+        `Horizontal overflow at cols=${narrowCols}: len=${[...line].length}, line="${line}"`,
+      );
+    }
+  }
+
+  // 4. FR-09 end-to-end wiring: session flags reach fallbackStreamRunner & /agents /plugins /server /doctor work live
+  const capturedOpts: AgySessionOptions[] = [];
+  const io = createInteractiveStreams(100, 30);
+  const inst = render(
+    <App
+      disableAcp
+      disableControlPlane
+      initialSidebar="hide"
+      initialAnimations={false}
+      agent="architect"
+      addDirs={["/repo/extra-a", "/repo/extra-b"]}
+      project="proj-alpha"
+      serverMode="attach"
+      resumeConversationId="conv-99"
+      preflightCheck={async () => ({ available: true, version: "1.6.4" })}
+      agentsProvider={async () => [{ name: "architect", description: "System designer", source: "workspace" }]}
+      pluginsProvider={async () => [
+        { name: "agy-fast", enabled: true, version: "0.4.1", components: "1 rule, 1 MCP server" },
+        { name: "superpowers", enabled: false, version: "7.0.2" },
+      ]}
+      serverStatusProvider={async () => ({
+        status: "running",
+        rawStatus: "running",
+        pid: 4321,
+        activeTurns: 2,
+        skew: "none",
+      })}
+      fallbackStreamRunner={async (_prompt, opts, onEvent) => {
+        capturedOpts.push(opts);
+        onEvent({ type: "text_delta", text: "ok-wired" });
+        onEvent({ type: "turn_done" });
+      }}
+    />,
+    {
+      stdout: io.stdout as unknown as NodeJS.WriteStream,
+      stdin: io.stdin as unknown as NodeJS.ReadStream,
+      patchConsole: false,
+      exitOnCtrlC: false,
+      interactive: true,
+    },
+  );
+
+  try {
+    await waitFor(() => stripAnsi(io.getAll()).includes("Ask AGY anything"));
+
+    // 4a. Submit prompt -> verify FR-09 session options forwarded into fallbackStreamRunner
+    io.clear();
+    await typeAndEnter(io.stdin, "hello fr09");
+    await waitFor(() => stripAnsi(io.getAll()).includes("ok-wired"));
+    assert.equal(capturedOpts.length, 1);
+    assert.equal(capturedOpts[0].agent, "architect");
+    assert.deepEqual(capturedOpts[0].addDirs, ["/repo/extra-a", "/repo/extra-b"]);
+    assert.equal(capturedOpts[0].project, "proj-alpha");
+    assert.equal(capturedOpts[0].serverMode, "attach");
+    assert.equal(capturedOpts[0].conversationId, "conv-99");
+
+    // 4b. /agents
+    io.clear();
+    await typeAndEnter(io.stdin, "/agents");
+    await waitFor(() => stripAnsi(io.getAll()).includes("AGY Agents (1) | active: architect"));
+
+    // 4c. /plugins
+    io.clear();
+    await typeAndEnter(io.stdin, "/plugins");
+    await waitFor(() => stripAnsi(io.getAll()).includes("AGY Plugins (1/2 enabled)") && stripAnsi(io.getAll()).includes("agy-fast"));
+
+    // 4d. /server
+    io.clear();
+    await typeAndEnter(io.stdin, "/server");
+    await waitFor(() => stripAnsi(io.getAll()).includes("AGY Shared Server: running | pid 4321 | 2 active turns | skew: none | session flag: --server"));
+
+    // 4e. /doctor includes server, plugins, agents & APP_VERSION
+    io.clear();
+    await typeAndEnter(io.stdin, "/doctor");
+    await waitFor(
+      () =>
+        stripAnsi(io.getAll()).includes(`agyui Doctor (v${APP_VERSION})`) &&
+        stripAnsi(io.getAll()).includes("server:    running | pid 4321") &&
+        stripAnsi(io.getAll()).includes("plugins:   1/2 enabled") &&
+        stripAnsi(io.getAll()).includes("agents:    1 available | active: architect"),
+    );
+  } finally {
+    inst.unmount();
+  }
+
+  // 5. Synchronous cleanup callback (`onRegisterCleanup`) & `onAltScreenChange` on runtime `/mini` toggle
+  const altEvents: boolean[] = [];
+  const cleanupHolder: { fn: (() => void) | null } = { fn: null };
+  const ioMini = createInteractiveStreams(80, 24);
+  const instMini = render(
+    <App
+      initialMini
+      disableAcp
+      disableControlPlane
+      initialAnimations={false}
+      onAltScreenChange={(active) => altEvents.push(active)}
+      onRegisterCleanup={(fn) => {
+        cleanupHolder.fn = fn;
+      }}
+    />,
+    {
+      stdout: ioMini.stdout as unknown as NodeJS.WriteStream,
+      stdin: ioMini.stdin as unknown as NodeJS.ReadStream,
+      patchConsole: false,
+      exitOnCtrlC: false,
+      interactive: true,
+    },
+  );
+  try {
+    await waitFor(() => stripAnsi(ioMini.getAll()).includes("agy mini") && cleanupHolder.fn !== null);
+    ioMini.clear();
+    await typeAndEnter(ioMini.stdin, "/mini");
+    await waitFor(() => ioMini.getRaw().includes("\x1b[?1049h") && altEvents.includes(true));
+
+    // Simulate cli.tsx shutdownOnSignal calling registered cleanup BEFORE unmount passive effects run
+    ioMini.clear();
+    assert.ok(cleanupHolder.fn);
+    cleanupHolder.fn();
+    assert.equal(ioMini.getRaw().includes("\x1b[?1049l"), true, "Synchronous cleanup must immediately exit alt-screen");
+    assert.equal(altEvents[altEvents.length - 1], false, "onAltScreenChange must be notified false on cleanup");
+  } finally {
+    instMini.unmount();
+  }
+});
+
+test("UI regression (review round): Sidebar ZWJ/VS16 emoji padding, narrow row alignment & short shell tabs, narrow MarkdownView/DiffViewer & App Toast borders", () => {
+  const darkTheme = resolveNamedTheme("agy-opencode", "dark", "root");
+
+  // 1. Sidebar hovered title with ZWJ, skin-tone, flag, and BMP+VS16 emoji keeps exact 30-col width and intact 'sessions'
+  for (const title of [
+    "\u{1F468}\u200D\u{1F469}\u200D\u{1F467}\u200D\u{1F466} Family",
+    "\u{1F44B}\u{1F3FD} Wave",
+    "\u{1F1FA}\u{1F1F8} Flag",
+    "\u2699\uFE0F Gear",
+    "\u2600\uFE0F Sun",
+  ]) {
+    const out = stripAnsi(
+      renderToString(
+        <Sidebar
+          width={34}
+          height={12}
+          paneMode="sidebar"
+          sessionTitle={title}
+          titleShimmerActive={false}
+          agyMode="Build"
+          modelLabel="Gemini"
+          effortLabel="high"
+          diffMode="unified"
+          transportLabel="acp"
+          contextUsed={0}
+          contextSize={0}
+          usageGroups={[]}
+          usageHistory={[0.5]}
+          mcpServers={[]}
+          modifiedFiles={[]}
+          conversations={[]}
+          selectedConversationIdx={0}
+          shellEntries={[]}
+          shellInput=""
+          shellFocused={false}
+          shellScrollOffset={0}
+          theme={darkTheme}
+          accentColor={darkTheme.hue.blue["400"]}
+          hoveredTarget={{ kind: "title" }}
+          animations={false}
+        />,
+        34,
+        12,
+      ),
+    );
+    const titleRow = out.split(/\r?\n/)[3] ?? "";
+    assert.equal(titleRow.includes("sessions"), true, `Expected intact 'sessions' for "${title}", got "${titleRow}"`);
+    assert.equal(displayWidth(titleRow.trim()), 30, `Expected 30 display cols for "${title}", got "${titleRow}"`);
+  }
+
+  // 2. Sidebar hovered Quota bucket with wide emoji keeps space between label and bar without overflow
+  const quotaEmojiOut = stripAnsi(
+    renderToString(
+      <Sidebar
+        width={34}
+        height={18}
+        paneMode="sidebar"
+        sessionTitle="Chat"
+        titleShimmerActive={false}
+        agyMode="Build"
+        modelLabel="Gemini"
+        effortLabel="high"
+        diffMode="unified"
+        transportLabel="acp"
+        contextUsed={0}
+        contextSize={0}
+        usageGroups={[{ name: "Models", buckets: [{ id: "1", name: "\u{1F525}5h", window: "\u{1F525}5h", remainingFraction: 0.7 }] }]}
+        usageHistory={[0.7]}
+        mcpServers={[]}
+        modifiedFiles={[]}
+        conversations={[]}
+        selectedConversationIdx={0}
+        shellEntries={[]}
+        shellInput=""
+        shellFocused={false}
+        shellScrollOffset={0}
+        theme={darkTheme}
+        accentColor={darkTheme.hue.blue["400"]}
+        hoveredTarget={{ kind: "quota_bucket", groupIndex: 0, bucketIndex: 0, label: "\u{1F525}5h", pct: 70 }}
+        animations={false}
+      />,
+      34,
+      18,
+    ),
+  );
+  const bucketRow = quotaEmojiOut.split(/\r?\n/).find((l) => l.includes("\u{1F525}5h") && l.includes("70%"));
+  assert.ok(bucketRow, `Expected emoji quota bucket row, got:\n${quotaEmojiOut}`);
+  assert.equal(bucketRow!.includes("\u{1F525}5h \u2588"), true, `Expected space between emoji label and bar, got "${bucketRow}"`);
+  // 2 (paddingX) + 2 (indent) + 4 (🔥5h) + 1 (space) + 16 (bar) + 5 ("  70%") = 30 cells (exact, <= 34)
+  assert.equal(displayWidth(bucketRow!), 30);
+
+  // 3. Narrow Sidebar (width=5, 8, 12) never wraps y=4 (mode/effort/diff) or crushes y=11 (group header)
+  for (const w of [5, 8, 12]) {
+    const out = stripAnsi(
+      renderToString(
+        <Sidebar
+          width={w}
+          height={22}
+          paneMode="sidebar"
+          sessionTitle="Chat"
+          titleShimmerActive={false}
+          agyMode="Build"
+          modelLabel="Gemini"
+          effortLabel="high"
+          diffMode="unified"
+          transportLabel="acp"
+          contextUsed={1000}
+          contextSize={10000}
+          usageGroups={[{ name: "Gemini", buckets: [{ id: "d", name: "Daily", window: "5h", remainingFraction: 0.7 }] }]}
+          usageHistory={[0.7]}
+          mcpServers={[{ name: "fast", type: "stdio", status: "enabled", command: "fast" }]}
+          modifiedFiles={[{ path: "src/App.tsx", additions: 12, deletions: 4 }]}
+          conversations={[]}
+          selectedConversationIdx={0}
+          shellEntries={[]}
+          shellInput=""
+          shellFocused={false}
+          shellScrollOffset={0}
+          theme={darkTheme}
+          accentColor={darkTheme.hue.blue["400"]}
+          animations={false}
+        />,
+        w,
+        22,
+      ),
+    );
+    const lines = out.split(/\r?\n/);
+    assert.equal(lines[5]?.trim().startsWith("Ge"), true, `width=${w}: expected model at y=5 (no y=4 wrap), got y=5:"${lines[5]}"`);
+    assert.equal(lines[10]?.trim().startsWith("Qu"), true, `width=${w}: expected Quota at y=10, got y=10:"${lines[10]}"`);
+    assert.equal(lines[11]?.trim().startsWith("Ge"), true, `width=${w}: expected group name at y=11 (not crushed), got y=11:"${lines[11]}"`);
+    assert.equal(lines[15]?.trim().startsWith("MC"), true, `width=${w}: expected MCP at y=15, got y=15:"${lines[15]}"`);
+    assert.equal(lines[18]?.trim().startsWith("Mo"), true, `width=${w}: expected Modified at y=18, got y=18:"${lines[18]}"`);
+  }
+
+  // 4. Short Sidebar shell pane (height=8) keeps tabs, header, output, and input prompt all visible
+  const shortShellOut = stripAnsi(
+    renderToString(
+      <Sidebar
+        width={24}
+        height={8}
+        paneMode="shell"
+        sessionTitle="Chat"
+        titleShimmerActive={false}
+        agyMode="Build"
+        modelLabel="Gemini"
+        effortLabel="high"
+        diffMode="unified"
+        transportLabel="acp"
+        contextUsed={0}
+        contextSize={0}
+        usageGroups={[]}
+        usageHistory={[]}
+        mcpServers={[]}
+        modifiedFiles={[]}
+        conversations={[]}
+        selectedConversationIdx={0}
+        shellEntries={[{ id: "1", command: "echo hi", output: ["line1", "line2", "line3", "line4", "line5"], exitCode: 0, running: false }]}
+        shellInput="ls"
+        shellFocused
+        shellScrollOffset={0}
+        theme={darkTheme}
+        accentColor={darkTheme.hue.blue["400"]}
+        animations={false}
+      />,
+      24,
+      8,
+    ),
+  );
+  const shortShellLines = shortShellOut.replace(/\r?\n$/, "").split(/\r?\n/);
+  assert.equal(shortShellLines.length <= 8, true);
+  assert.equal(shortShellLines[1]?.includes("inf"), true, `Expected visible tab bar at y=1, got:\n${shortShellOut}`);
+  assert.equal(shortShellOut.includes("> ls"), true, `Expected visible shell input prompt, got:\n${shortShellOut}`);
+
+  // 5. Narrow MarkdownView (maxWidth=12) and DiffViewer (width=10) never overflow horizontally
+  const narrowMdOut = stripAnsi(
+    renderToString(
+      <MarkdownView
+        content={"```ts\nconst x = 1;\n```\n\n$$\nx = 1\n$$"}
+        maxWidth={12}
+        theme={darkTheme}
+      />,
+      12,
+      10,
+    ),
+  );
+  for (const l of narrowMdOut.split(/\r?\n/)) {
+    assert.equal(displayWidth(l) <= 12, true, `MarkdownView overflow at maxWidth=12: "${l}" (dw=${displayWidth(l)})`);
+  }
+
+  const narrowDiffOut = stripAnsi(
+    renderToString(
+      <DiffViewer
+        path="src/a.ts"
+        diffText={"--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,1 +1,1 @@\n-const a = '\u4E2D\u6587';\n+const a = '\u{1F680}ok';\n"}
+        width={10}
+        mode="unified"
+        theme={darkTheme}
+      />,
+      10,
+      10,
+    ),
+  );
+  for (const l of narrowDiffOut.split(/\r?\n/)) {
+    assert.equal(displayWidth(l) <= 10, true, `DiffViewer overflow at width=10: "${l}" (dw=${displayWidth(l)})`);
+  }
+
+  // 6. Narrow App (20x12, sidebar=show) preserves intact ToastNotification left & right borders without overflow
+  const narrowToastApp = stripAnsi(
+    renderToString(
+      <App disableAcp disableControlPlane initialSidebar="show" initialAnimations={false} />,
+      20,
+      12,
+    ),
+  );
+  const narrowAppLines = narrowToastApp.replace(/\r?\n$/, "").split(/\r?\n/);
+  assert.equal(narrowAppLines.length <= 12, true, `Expected <= 12 rows at 20x12, got ${narrowAppLines.length}`);
+  assert.equal(narrowAppLines[0]?.includes("+"), true, `Expected SessionTabBar on row 0, got: "${narrowAppLines[0]}"`);
+  assert.equal(narrowAppLines[2]?.includes("inf"), true, `Expected unobstructed tab bar at row 2, got: "${narrowAppLines[2]}"`);
+  assert.equal(
+    narrowAppLines[4]?.startsWith("\u2503") && narrowAppLines[4].includes("\u2715") && narrowAppLines[4].indexOf("\u2503", 1) > 0,
+    true,
+    `Expected intact left & right Toast borders below tab bar on narrow 20x12 App, got: "${narrowAppLines[4]}"`,
+  );
+  for (const l of narrowAppLines) {
+    assert.equal(displayWidth(l) <= 20, true, `Horizontal overflow at 20x12: "${l}" (dw=${displayWidth(l)})`);
+  }
+});
+
+test("UI FR-04: right pane switches automatically to fullscreen below 108 cols, yields to PermissionDock & responds to resize", async () => {
+  // 1. Static render at cols=100 (< 108) shows fullscreen Sidebar with `esc` close control and hides PromptBox
+  const fsOut = stripAnsi(
+    renderToString(
+      <App disableAcp disableControlPlane initialSidebar="show" initialAnimations={false} />,
+      100,
+      26,
+    ),
+  );
+  assert.equal(fsOut.includes("Quota"), true, "Expected Sidebar Quota visible in fullscreen right pane");
+  assert.equal(fsOut.includes("esc"), true, "Expected clickable `esc` control in fullscreen right pane tab bar");
+  assert.equal(fsOut.includes("Ask AGY anything"), false, "Expected PromptBox hidden in fullscreen right pane");
+  for (const line of fsOut.split(/\r?\n/)) {
+    assert.equal(displayWidth(line) <= 100, true, `Fullscreen color overflow: "${line}"`);
+  }
+
+  // 2. Mono pure-ASCII check at cols=90 (< 108)
+  const fsMonoOut = stripAnsi(
+    renderToString(
+      <App disableAcp disableControlPlane initialSidebar="show" initialMono initialAnimations={false} />,
+      90,
+      24,
+    ),
+  );
+  assert.equal(/[^\t\r\n\x20-\x7e]/.test(fsMonoOut), false, "Fullscreen mono right pane must emit pure 7-bit ASCII");
+  assert.equal(fsMonoOut.includes("esc"), true);
+  assert.equal(fsMonoOut.includes("Ask AGY anything"), false);
+  for (const line of fsMonoOut.split(/\r?\n/)) {
+    assert.equal(displayWidth(line) <= 90, true, `Fullscreen mono overflow: "${line}"`);
+  }
+
+  // 3. Interactive test: click `esc` to close, Ctrl+B to reopen, Esc to close, live resize across 108 threshold
+  const io = createInteractiveStreams(100, 26);
+  const inst = render(
+    <App
+      disableAcp
+      disableControlPlane
+      initialSidebar="show"
+      initialAnimations={false}
+    />,
+    {
+      stdout: io.stdout as unknown as NodeJS.WriteStream,
+      stdin: io.stdin as unknown as NodeJS.ReadStream,
+      patchConsole: false,
+      exitOnCtrlC: false,
+      interactive: true,
+    },
+  );
+  try {
+    await waitFor(() => stripAnsi(io.getAll()).includes("esc") && stripAnsi(io.getAll()).includes("Quota"));
+    assert.equal(stripAnsi(io.getAll()).includes("Ask AGY anything"), false);
+
+    // Click `esc` in tab bar (cols=100, padX=2, innerW=96 -> `esc` at contentX 93..95 -> 1-based x=96..98, y=3 after SessionTabBar)
+    io.clear();
+    io.stdin.write("\x1b[<0;97;3M");
+    await waitFor(() => stripAnsi(io.getAll()).includes("Ask AGY anything"));
+
+    // Ctrl+B reopens fullscreen right pane at cols=100
+    io.clear();
+    io.stdin.write("\x02");
+    await waitFor(() => stripAnsi(io.getAll()).includes("Quota") && stripAnsi(io.getAll()).includes("esc"));
+
+    // Esc closes fullscreen right pane back to chat
+    io.clear();
+    io.stdin.write("\x1b");
+    await waitFor(() => stripAnsi(io.getAll()).includes("Ask AGY anything"));
+
+    // Reopen with Ctrl+B, then resize to 112 (>= 108) -> inline side-by-side (both PromptBox and Quota visible)
+    io.clear();
+    io.stdin.write("\x02");
+    await waitFor(() => stripAnsi(io.getAll()).includes("Quota"));
+    io.clear();
+    (io.stdout as unknown as { columns: number }).columns = 112;
+    io.stdout.emit("resize");
+    await waitFor(() => {
+      const f = io.getLastNonEmpty();
+      return f.includes("Quota") && f.includes("Ask AGY anything");
+    });
+
+    // Resize back to 90 (< 108) -> switches automatically back to fullscreen (PromptBox hidden, esc visible)
+    io.clear();
+    (io.stdout as unknown as { columns: number }).columns = 90;
+    io.stdout.emit("resize");
+    await waitFor(() => {
+      const f = io.getLastNonEmpty();
+      return f.includes("Quota") && f.includes("esc") && !f.includes("Ask AGY anything");
+    });
+  } finally {
+    inst.unmount();
+  }
+
+  // 4. Fullscreen right pane yields automatically to activePermission at cols=100 (< 108)
+  const mockPermScript = `
+    process.stdin.setEncoding("utf8");
+    let buf = "";
+    let pendingPromptId = null;
+    const send = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+    process.stdin.on("data", (chunk) => {
+      buf += chunk;
+      const lines = buf.split(/\\r?\\n/);
+      buf = lines.pop() || "";
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        const msg = JSON.parse(line);
+        if (msg.method === "initialize") {
+          send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentInfo: { name: "MockACP", version: "1.6.4" } } });
+        } else if (msg.method === "session/new") {
+          send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "s-perm", models: { availableModels: [{ modelId: "m1", name: "MockModel" }] } } });
+        } else if (msg.method === "session/set_mode" || msg.method === "session/set_model" || msg.method === "session/set_config_option") {
+          send({ jsonrpc: "2.0", id: msg.id, result: {} });
+        } else if (msg.method === "session/prompt") {
+          pendingPromptId = msg.id;
+          setTimeout(() => {
+            send({
+              jsonrpc: "2.0",
+              id: 777,
+              method: "session/request_permission",
+              params: {
+                sessionId: "s-perm",
+                toolCall: { title: "run_perm_check" },
+                options: [
+                  { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+                  { optionId: "reject_once", name: "Reject", kind: "reject_once" }
+                ]
+              }
+            });
+          }, 300);
+        } else if (msg.id === 777 && pendingPromptId !== null) {
+          const id = pendingPromptId;
+          pendingPromptId = null;
+          send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+        }
+      }
+    });
+  `;
+  const ioPerm = createInteractiveStreams(100, 26);
+  const instPerm = render(
+    <App
+      disableControlPlane
+      initialSidebar="show"
+      initialAnimations={false}
+      acpClientOptions={{ command: process.execPath, args: ["-e", mockPermScript] }}
+    />,
+    {
+      stdout: ioPerm.stdout as unknown as NodeJS.WriteStream,
+      stdin: ioPerm.stdin as unknown as NodeJS.ReadStream,
+      patchConsole: false,
+      exitOnCtrlC: false,
+      interactive: true,
+    },
+  );
+  try {
+    await waitFor(() => ioPerm.getAll().includes("acp v1.6.4"));
+    // Close fullscreen right pane to submit prompt, then immediately reopen while turn is in flight
+    ioPerm.stdin.write("\x1b");
+    await waitFor(() => ioPerm.getAll().includes("Ask AGY anything"));
+    ioPerm.clear();
+    await typeAndEnter(ioPerm.stdin, "need-perm");
+    await new Promise((r) => setTimeout(r, 40));
+    ioPerm.stdin.write("\x02");
+    await waitFor(() => {
+      const f = ioPerm.getLastNonEmpty();
+      return f.includes("Quota") && f.includes("esc");
+    });
+    // When session/request_permission arrives (~150ms later), fullscreen yields automatically to PermissionDock
+    await waitFor(() => {
+      const f = ioPerm.getLastNonEmpty();
+      return f.includes("run_perm_check") && !f.includes("Quota");
+    });
+    // Dismiss permission with Esc -> sidebarPref="show" automatically restores fullscreen right pane
+    ioPerm.clear();
+    ioPerm.stdin.write("\x1b");
+    await waitFor(() => {
+      const f = ioPerm.getLastNonEmpty();
+      return f.includes("Quota") && f.includes("esc") && !f.includes("run_perm_check");
+    });
+  } finally {
+    instPerm.unmount();
+  }
+});
+
+test("UI regression: rainbow Antigravity 'A' logo renders on empty Session canvas with sidebar=show and hides once chatting", async () => {
+  // 1. Color mode at cols=130 with sidebar="show" (matches saved user config)
+  const prevLevel = chalk.level;
+  let colorRaw = "";
+  try {
+    chalk.level = 3;
+    colorRaw = renderToString(
+      <App
+        disableAcp
+        disableControlPlane
+        initialThemeName="opencode-classic"
+        initialSidebar="show"
+        initialAnimations={false}
+      />,
+      130,
+      26,
+    );
+  } finally {
+    chalk.level = prevLevel;
+  }
+  const colorPlain = stripAnsi(colorRaw);
+  assert.equal(colorRaw.includes("242;146;46"), true, "Expected TrueColor orange pixel from rainbow 'A'");
+  assert.equal(colorPlain.includes("\u2580"), true);
+  assert.equal(colorPlain.includes("\u2584"), true);
+  assert.equal(colorPlain.includes("Quota"), true, "Expected Sidebar visible alongside empty-state logo");
+  assert.equal(colorPlain.includes("Ask AGY anything"), true, "Expected PromptBox visible alongside empty-state logo");
+
+  // 2. Mono mode renders pure 7-bit ASCII [A] fallback
+  const monoPlain = stripAnsi(
+    renderToString(
+      <App
+        disableAcp
+        disableControlPlane
+        initialThemeName="opencode-classic"
+        initialSidebar="show"
+        initialMono
+        initialAnimations={false}
+      />,
+      130,
+      26,
+    ),
+  );
+  assert.equal(/[^\t\r\n\x20-\x7e]/.test(monoPlain), false, "Mono empty-state logo must emit pure 7-bit ASCII");
+  assert.equal(monoPlain.includes("[A] AGY CLI (mono)"), true);
+
+  // 3. Sending a message hides the empty-state rainbow 'A' logo and renders the reply
+  const io = createInteractiveStreams(130, 26);
+  const inst = render(
+    <App
+      disableAcp
+      disableControlPlane
+      initialThemeName="opencode-classic"
+      initialSidebar="show"
+      initialAnimations={false}
+      fallbackStreamRunner={async (_prompt, _opts, onEvent) => {
+        onEvent({ type: "text_delta", text: "HELLO_AFTER_LOGO" });
+        onEvent({ type: "turn_done" });
+      }}
+    />,
+    {
+      stdout: io.stdout as unknown as NodeJS.WriteStream,
+      stdin: io.stdin as unknown as NodeJS.ReadStream,
+      patchConsole: false,
+      exitOnCtrlC: false,
+      interactive: true,
+    },
+  );
+  try {
+    await waitFor(() => io.getLastNonEmpty().includes("\u2584\u2580\u2580"));
+    io.clear();
+    await typeAndEnter(io.stdin, "hi");
+    await waitFor(() => {
+      const f = io.getLastNonEmpty();
+      return f.includes("HELLO_AFTER_LOGO") && !f.includes("\u2584\u2580\u2580");
+    });
+  } finally {
+    inst.unmount();
+  }
+});
+
+test("UI FR-10: top SessionTabBar mouse hover, click to switch/resume, click + New session, wheel scroll & mono ASCII", async () => {
+  const sampleConversations = [
+    { id: "conv-1", size: "12 KB", modified: "2026-12-29 10:00", status: "idle", title: "UTS Binus OOP 5 tahun" },
+    { id: "conv-2", size: "8 KB", modified: "2026-12-29 11:00", status: "idle", title: "Reading YouTube website" },
+    { id: "conv-3", size: "4 KB", modified: "2026-12-29 12:00", status: "idle", title: "Test message" },
+    { id: "conv-4", size: "6 KB", modified: "2026-12-29 13:00", status: "idle", title: "Extra Tab Four" },
+    { id: "conv-5", size: "9 KB", modified: "2026-12-29 14:00", status: "idle", title: "Extra Tab Five" },
+  ];
+
+  // 1. Static render checks: --mono pure 7-bit ASCII & zero horizontal overflow across widths
+  for (const w of [20, 44, 80, 120]) {
+    const monoOut = stripAnsi(
+      renderToString(
+        <App
+          disableAcp
+          disableControlPlane
+          initialMono
+          initialAnimations={false}
+          conversationsProvider={async () => sampleConversations}
+        />,
+        w,
+        20,
+      ),
+    );
+    assert.equal(/[^\t\r\n\x20-\x7e]/.test(monoOut), false, `Mono overflow/non-ASCII at width=${w}`);
+    for (const l of monoOut.split(/\r?\n/)) {
+      assert.equal(displayWidth(l) <= w, true, `Horizontal overflow at width=${w}: "${l}"`);
+    }
+  }
+
+  // 2. Interactive SGR mouse test at 110x26
+  const io = createInteractiveStreams(110, 26);
+  const inst = render(
+    <App
+      disableAcp
+      disableControlPlane
+      initialSidebar="show"
+      initialAnimations={false}
+      conversationsProvider={async () => sampleConversations}
+    />,
+    {
+      stdout: io.stdout as unknown as NodeJS.WriteStream,
+      stdin: io.stdin as unknown as NodeJS.ReadStream,
+      patchConsole: false,
+      exitOnCtrlC: false,
+      interactive: true,
+    },
+  );
+  try {
+    await waitFor(() => {
+      const top = io.getLastNonEmpty().split(/\r?\n/)[0] ?? "";
+      return top.includes("New session") && top.includes("UTS Binus OOP 5 tahun") && top.includes("+ New session");
+    });
+
+    const getTopRow = () => io.getLastNonEmpty().split(/\r?\n/)[0] ?? "";
+    const initialTop = getTopRow();
+
+    // Hover `+ New session` on row 1 (no escape leak)
+    const newCol0 = initialTop.indexOf("+ New session");
+    assert.ok(newCol0 >= 0);
+    const c1Col0 = initialTop.indexOf("UTS Binus OOP 5 tahun");
+    assert.ok(c1Col0 >= 0);
+    io.clear();
+    io.stdin.write(`\x1b[<35;${newCol0 + 3};1M`);
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(io.getAll().includes("[<35"), false);
+
+    // Click `UTS Binus OOP 5 tahun` on row 1 -> resumes conversation
+    io.clear();
+    io.stdin.write(`\x1b[<0;${c1Col0 + 3};1M`);
+    await waitFor(() => io.getAll().includes("Resumed session: UTS Binus OOP 5 tahun"));
+
+    // Click `+ New session` on row 1 -> starts new session & brings back empty-state rainbow 'A' logo
+    const topAfter = getTopRow();
+    const newColAfter = topAfter.includes("+ New session") ? topAfter.indexOf("+ New session") : newCol0;
+    assert.ok(newColAfter >= 0);
+    io.clear();
+    io.stdin.write(`\x1b[<0;${newColAfter + 3};1M`);
+    await waitFor(() => {
+      const f = io.getLastNonEmpty();
+      return f.includes("Started new session") && f.includes("\u2584\u2580\u2580");
+    });
+
+    // Wheel down over row 1 -> scrolls tab bar horizontally (shows `<` or later session tab)
+    io.clear();
+    io.stdin.write("\x1b[<65;10;1M");
+    await waitFor(() => {
+      const top = getTopRow();
+      return top.includes("\u2039") || top.includes("Extra Tab Four") || top.includes("Extra Tab Five");
+    });
+
+    // Wheel up over row 1 -> scrolls back to beginning (`New session`)
+    io.clear();
+    io.stdin.write("\x1b[<64;10;1M");
+    await waitFor(() => getTopRow().includes("New session"));
   } finally {
     inst.unmount();
   }

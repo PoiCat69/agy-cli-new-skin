@@ -6,9 +6,12 @@ import {
   formatOsc8Link,
   parseInlineMarkdown,
   parseMarkdown,
+  renderMermaidDiagram,
+  renderUnicodeMath,
   tokenizeCodeLine,
   type SyntaxTokenKind,
 } from "../core/markdown-parser.ts";
+import { displayWidth, fitDisplayWidth } from "../core/text-width.ts";
 
 export interface MarkdownViewProps {
   content: string;
@@ -186,6 +189,23 @@ function renderInlineText(
         </Text>
       );
     }
+    if (seg.kind === "math") {
+      const renderedMath = renderUnicodeMath(seg.text, mono);
+      return (
+        <React.Fragment key={idx}>
+          {renderHighlightedSegments(
+            renderedMath,
+            highlightQuery,
+            {
+              color: theme.markdown?.code ?? theme.hue.blue["300"],
+              italic: true,
+            },
+            highlightStyle,
+            mono,
+          )}
+        </React.Fragment>
+      );
+    }
     if (seg.kind === "bold") {
       return (
         <React.Fragment key={idx}>
@@ -242,7 +262,7 @@ export function MarkdownView({
   highlightQuery,
   onBlockRef,
 }: MarkdownViewProps) {
-  const safeWidth = Math.max(16, maxWidth);
+  const safeWidth = Math.max(1, maxWidth);
   const blocks = parseMarkdown(content);
   const highlightStyle = {
     fg: theme.background.base as string,
@@ -258,16 +278,18 @@ export function MarkdownView({
           const prefix = "#".repeat(Math.min(3, block.level)) + " ";
           return (
             <Box key={bIdx} ref={refCallback} marginTop={bIdx > 0 ? 1 : 0}>
-              {renderHighlightedSegments(
-                `${prefix}${block.text}`,
-                highlightQuery,
-                {
-                  color: theme.markdown?.heading ?? theme.hue.purple["400"],
-                  bold: true,
-                },
-                highlightStyle,
-                mono,
-              )}
+              <Text wrap="wrap">
+                {renderHighlightedSegments(
+                  `${prefix}${block.text}`,
+                  highlightQuery,
+                  {
+                    color: theme.markdown?.heading ?? theme.hue.purple["400"],
+                    bold: true,
+                  },
+                  highlightStyle,
+                  mono,
+                )}
+              </Text>
             </Box>
           );
         }
@@ -307,7 +329,7 @@ export function MarkdownView({
               borderLeftColor={mono ? undefined : theme.markdown?.blockQuote ?? theme.hue.orange["400"]}
             >
               {block.lines.map((line, lIdx) => (
-                <React.Fragment key={lIdx}>
+                <Text key={lIdx} wrap="wrap">
                   {renderHighlightedSegments(
                     line,
                     highlightQuery,
@@ -315,7 +337,36 @@ export function MarkdownView({
                     highlightStyle,
                     mono,
                   )}
-                </React.Fragment>
+                </Text>
+              ))}
+            </Box>
+          );
+        }
+
+        if (block.type === "math") {
+          const mathBg = mono ? undefined : theme.background.raised.base;
+          const mathPadX = safeWidth >= 8 ? 2 : safeWidth >= 4 ? 1 : 0;
+          return (
+            <Box
+              key={bIdx}
+              ref={refCallback}
+              flexDirection="column"
+              backgroundColor={mathBg}
+              paddingX={mathPadX}
+              marginY={0}
+              width={safeWidth}
+              overflow="hidden"
+            >
+              {block.lines.map((line, lIdx) => (
+                <Text key={lIdx} backgroundColor={mathBg} wrap="wrap">
+                  {renderHighlightedSegments(
+                    renderUnicodeMath(line, mono),
+                    highlightQuery,
+                    { color: theme.markdown?.code ?? theme.hue.blue["300"], backgroundColor: mathBg, italic: true },
+                    highlightStyle,
+                    mono,
+                  )}
+                </Text>
               ))}
             </Box>
           );
@@ -325,14 +376,31 @@ export function MarkdownView({
           const codeBg = mono ? undefined : theme.background.raised.base;
           const myCodeIdx = codeCounter++;
           const isHovered = hoveredCodeIndex === myCodeIdx;
+          const isMermaid = block.lang.toLowerCase() === "mermaid";
+          const codePadX = safeWidth >= 6 ? 1 : 0;
+          const codeInnerW = Math.max(1, safeWidth - codePadX * 2);
+          const mermaidLines = isMermaid
+            ? renderMermaidDiagram(block.lines, codeInnerW, mono)
+            : null;
           const langLabel = block.lang
             ? mono
-              ? `[${monoSanitize(block.lang)}]`
-              : block.lang
+              ? mermaidLines
+                ? `[${monoSanitize(block.lang)} (diagram)]`
+                : `[${monoSanitize(block.lang)}]`
+              : mermaidLines
+                ? `${block.lang} (diagram)`
+                : block.lang
             : mono
               ? "[code]"
               : "code";
           const copyBadge = `[#${myCodeIdx} copy]`;
+          const copyBadgeW = displayWidth(copyBadge);
+          const showLangInHeader = codeInnerW >= copyBadgeW + 2;
+          const fittedLangLabel = showLangInHeader
+            ? fitDisplayWidth(langLabel, Math.max(1, codeInnerW - copyBadgeW - 1), mono ? "." : "\u2026")
+            : "";
+          const fittedCopyBadge =
+            codeInnerW >= copyBadgeW ? copyBadge : fitDisplayWidth(copyBadge, codeInnerW, "");
           const needle = highlightQuery?.trim().toLowerCase() ?? "";
           return (
             <Box
@@ -340,56 +408,75 @@ export function MarkdownView({
               ref={refCallback}
               flexDirection="column"
               backgroundColor={codeBg}
-              paddingX={1}
+              paddingX={codePadX}
               marginY={0}
               width={safeWidth}
+              overflow="hidden"
             >
-              <Box flexDirection="row" justifyContent="space-between">
-                <Text color={mono ? undefined : theme.text.muted} backgroundColor={codeBg}>
-                  {langLabel}
-                </Text>
+              <Box flexDirection="row" justifyContent="space-between" height={1} overflow="hidden">
+                {showLangInHeader ? (
+                  <Text color={mono ? undefined : theme.text.muted} backgroundColor={codeBg} wrap="truncate-end">
+                    {fittedLangLabel}
+                  </Text>
+                ) : null}
                 <Text
                   color={mono ? undefined : isHovered ? theme.hue.blue["400"] : theme.text.muted}
                   backgroundColor={codeBg}
                   bold={isHovered}
                   inverse={mono && isHovered}
+                  wrap="truncate-end"
                 >
-                  {copyBadge}
+                  {fittedCopyBadge}
                 </Text>
               </Box>
-              {block.lines.map((line, lIdx) => {
-                const safeLine = mono ? monoSanitize(line) : line;
-                if (needle && safeLine.toLowerCase().includes(needle)) {
+              {mermaidLines ? (
+                mermaidLines.map((mLine, mIdx) => (
+                  <Text key={mIdx} backgroundColor={codeBg} wrap="truncate-end">
+                    {renderHighlightedSegments(
+                      mLine,
+                      highlightQuery,
+                      { color: theme.markdown?.linkText ?? theme.hue.blue["300"], backgroundColor: codeBg },
+                      highlightStyle,
+                      mono,
+                    )}
+                  </Text>
+                ))
+              ) : (
+                block.lines.map((line, lIdx) => {
+                  const noTabs = line.replace(/\t/g, "  ");
+                  const safeLine = mono ? monoSanitize(noTabs) : noTabs;
+                  if (needle && safeLine.toLowerCase().includes(needle)) {
+                    return (
+                      <Text key={lIdx} backgroundColor={codeBg} wrap="truncate-end">
+                        {renderHighlightedSegments(
+                          safeLine,
+                          highlightQuery,
+                          { color: theme.markdown?.codeBlock ?? theme.text.base, backgroundColor: codeBg },
+                          highlightStyle,
+                          mono,
+                        )}
+                      </Text>
+                    );
+                  }
+                  if (mono) {
+                    return (
+                      <Text key={lIdx} wrap="truncate-end">
+                        {safeLine}
+                      </Text>
+                    );
+                  }
+                  const tokens = tokenizeCodeLine(safeLine, block.lang);
                   return (
                     <Text key={lIdx} backgroundColor={codeBg} wrap="truncate-end">
-                      {renderHighlightedSegments(
-                        safeLine,
-                        highlightQuery,
-                        { color: theme.markdown?.codeBlock ?? theme.text.base, backgroundColor: codeBg },
-                        highlightStyle,
-                        mono,
-                      )}
+                      {tokens.map((tok, tIdx) => (
+                        <Text key={tIdx} color={syntaxColorFor(tok.kind, theme)} backgroundColor={codeBg}>
+                          {tok.text}
+                        </Text>
+                      ))}
                     </Text>
                   );
-                }
-                if (mono) {
-                  return (
-                    <Text key={lIdx} wrap="truncate-end">
-                      {safeLine}
-                    </Text>
-                  );
-                }
-                const tokens = tokenizeCodeLine(safeLine, block.lang);
-                return (
-                  <Text key={lIdx} backgroundColor={codeBg} wrap="truncate-end">
-                    {tokens.map((tok, tIdx) => (
-                      <Text key={tIdx} color={syntaxColorFor(tok.kind, theme)} backgroundColor={codeBg}>
-                        {tok.text}
-                      </Text>
-                    ))}
-                  </Text>
-                );
-              })}
+                })
+              )}
             </Box>
           );
         }
@@ -421,7 +508,9 @@ export function MarkdownView({
                   : theme.markdown?.listItem ?? theme.hue.orange["400"];
                 return (
                   <Box key={iIdx} flexDirection="row">
-                    <Text color={mono ? undefined : markerColor}>{marker}</Text>
+                    <Box flexShrink={0}>
+                      <Text color={mono ? undefined : markerColor}>{marker}</Text>
+                    </Box>
                     <Text wrap="wrap">{renderInlineText(item, theme, mono, highlightQuery)}</Text>
                   </Box>
                 );

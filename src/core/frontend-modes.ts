@@ -97,8 +97,12 @@ export function formatMiniHeader(opts: {
   detail?: string;
   mono?: boolean;
 }): { label: string; metadata: string } {
-  const brand = opts.brand ?? "agy mini";
-  const detail = opts.detail ?? "";
+  const rawBrand = opts.brand ?? "agy mini";
+  const rawDetail = opts.detail ?? "";
+  const rawVersion = opts.version ?? "";
+  const brand = opts.mono ? monoSanitize(rawBrand) : rawBrand;
+  const detail = opts.mono ? monoSanitize(rawDetail) : rawDetail;
+  const version = opts.mono ? monoSanitize(rawVersion) : rawVersion;
   const parts = detail.split(/[/\\]/).filter(Boolean);
   const tail = parts.at(-1) ?? detail;
   const sep = opts.mono ? " - " : " \u00b7 ";
@@ -121,7 +125,7 @@ export function formatMiniHeader(opts: {
   const candidates: Array<Partial<typeof state>> = [
     { label: `${opts.mono ? "[A]" : "\u25aa"} ${brand}` },
     ...(tail ? [{ path: tail }] : []),
-    ...(opts.version ? [{ version: opts.version }] : []),
+    ...(version ? [{ version }] : []),
     ...shortenedPaths.concat(detail ? [detail] : []).map((path) => ({ path })),
   ];
 

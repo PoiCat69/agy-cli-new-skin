@@ -180,7 +180,7 @@ export function normalizeV1Theme(
       base: surfaceBg,
       raised: {
         base: bgRaisedBase,
-        high: surface === "dialog" && mode === "light" ? bgRaisedBase : bgRaisedHigh,
+        high: (surface === "dialog" || surface === "dialog.footer") && mode === "light" ? bgRaisedBase : bgRaisedHigh,
         max: bgRaisedMax,
       },
     },
@@ -286,7 +286,7 @@ export function loadCustomThemes(themesDir: string): Record<string, CustomThemeD
     return out;
   }
   for (const entry of entries) {
-    if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
+    if (!entry.isFile() || !entry.name.toLowerCase().endsWith(".json")) continue;
     const name = entry.name.slice(0, -5).trim();
     if (!name) continue;
     try {
@@ -333,13 +333,17 @@ export function resolveNamedTheme(
 ): Record<string, any> {
   const key = themeName.trim() || "agy-opencode";
 
-  // 1. Custom JSON theme (bisa override tema bawaan maupun menambah tema baru)
+  // 1. Custom JSON theme (bisa override tema bawaan maupun menambah tema baru; fallback aman jika korup)
   if (customThemes[key]) {
     const custom = customThemes[key];
-    if (isV1Theme(custom)) {
-      return normalizeV1Theme(custom, mode, surface);
+    try {
+      if (isV1Theme(custom)) {
+        return normalizeV1Theme(custom, mode, surface);
+      }
+      return resolveTheme(mode, surface, custom);
+    } catch {
+      return resolveTheme(mode, surface);
     }
-    return resolveTheme(mode, surface, custom);
   }
 
   // 2. Default AGY / OpenCode v2

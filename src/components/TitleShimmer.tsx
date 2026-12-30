@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Text } from "ink";
 import { blendHex } from "../core/color-engine.ts";
+import { monoSanitize } from "../core/frontend-modes.ts";
 import { computeTitleShimmerWeights } from "../core/motion.ts";
 
 export interface TitleShimmerProps {
@@ -37,7 +38,7 @@ export function TitleShimmer({
   }, [active, animations, mono]);
 
   if (mono) {
-    return <Text bold>{text}</Text>;
+    return <Text bold>{monoSanitize(text)}</Text>;
   }
 
   if (!active) {
